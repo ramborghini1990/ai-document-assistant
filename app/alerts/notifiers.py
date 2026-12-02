@@ -1,4 +1,5 @@
 """Notification clients: SMTP Email and Twilio SMS using standard Python libraries."""
+import logging
 import os
 import base64
 import smtplib
@@ -9,6 +10,8 @@ from typing import List, Protocol
 from dotenv import load_dotenv
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
 
 class Notifier(Protocol):
     channel: str
@@ -18,7 +21,7 @@ class Notifier(Protocol):
 class SmtpEmailNotifier:
     channel = "email"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.host = os.getenv("SMTP_HOST", "localhost")
         self.port = int(os.getenv("SMTP_PORT", "587"))
         self.user = os.getenv("SMTP_USER", "")
@@ -27,7 +30,8 @@ class SmtpEmailNotifier:
 
     def send(self, recipient: str, subject: str, body: str) -> None:
         if not self.host or self.host == "localhost":
-            print(f"[SMTP SIMULATION] To: {recipient} | Subject: {subject}\n{body}\n")
+            logger.info("simulation channel=email subject=%r", subject)
+            logger.debug("simulation channel=email to=%s body=%s", recipient, body)
             return
 
         import ssl
@@ -66,14 +70,15 @@ class SmtpEmailNotifier:
 class TwilioSmsNotifier:
     channel = "sms"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.sid = os.getenv("TWILIO_ACCOUNT_SID", "")
         self.token = os.getenv("TWILIO_AUTH_TOKEN", "")
         self.sender = os.getenv("TWILIO_FROM", "")
 
     def send(self, recipient: str, subject: str, body: str) -> None:
         if not self.sid or not self.token:
-            print(f"[SMS SIMULATION] To: {recipient} | Message: {subject} - {body[:140]}...\n")
+            logger.info("simulation channel=sms subject=%r", subject)
+            logger.debug("simulation channel=sms to=%s body=%s", recipient, body[:140])
             return
 
         url = f"https://api.twilio.com/2010-04-01/Accounts/{self.sid}/Messages.json"

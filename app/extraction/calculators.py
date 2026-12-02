@@ -4,16 +4,17 @@ from datetime import date
 from typing import Dict, List, Optional
 from dateutil.relativedelta import relativedelta
 from app.extraction.normalizer import keyword_matches
-from app.extraction.registry import ComputedDef
+from app.extraction.registry import ComputedDef, ExpiryRule
 
 
 def compute_value(cdef: ComputedDef, numbers: Dict[str, Optional[float]]) -> Optional[float]:
     """
-    محاسبه کاملاً قطعی مقادیر مشتق‌شده با عملگرهای مجاز.
-    در صورت ناقص بودن هر یک از ورودی‌ها، مقدار None (Missing) برگردانده می‌شود.
+    Fully deterministic computation of derived values with whitelisted operators only.
+    If any input is missing, None (MISSING) is returned: a value is never guessed.
     """
-    vals = [numbers.get(i) for i in cdef.inputs]
-    if any(v is None for v in vals):
+    raw_vals = [numbers.get(i) for i in cdef.inputs]
+    vals = [v for v in raw_vals if v is not None]
+    if len(vals) != len(raw_vals):
         return None
 
     if cdef.op == "ratio":
@@ -47,7 +48,7 @@ class ExpiryResult:
     months: Optional[int] = None
 
 
-def compute_expiry_date(issue_iso: Optional[str], text: str, rules: list, default_months: Optional[int] = None) -> ExpiryResult:
+def compute_expiry_date(issue_iso: Optional[str], text: str, rules: List[ExpiryRule], default_months: Optional[int] = None) -> ExpiryResult:
     try:
         base = date.fromisoformat(issue_iso) if isinstance(issue_iso, str) else None
     except ValueError:

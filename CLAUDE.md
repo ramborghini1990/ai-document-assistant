@@ -9,8 +9,9 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 147 tests green.
-- Active phase: **Phase 2 prep** (see `docs/adr/0001-phase2-service-layer.md`).
+  1 fallback / 216 tests green / mypy strict clean (4 gate steps).
+- Active phase: **Phase 2 prep** (see `docs/adr/0001-phase2-service-layer.md`). Prep Step 1 done
+  (pinned deps, strict mypy gate, logging instead of print); next: service-layer extraction.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.
@@ -19,7 +20,11 @@
 - Full gate (must exit 0 before any task is done): `python check_health.py`
 - Fast suite: `python -m pytest -q -p no:cacheprovider`
 - One file: `python -m pytest tests/test_pipeline.py -q -p no:cacheprovider`
-- Lint/types: `ruff check app tests` · `mypy app/extraction app/alerts app/reporting/analytics.py`
+- Setup: `pip install -r requirements-dev.txt` (runtime pins live in `requirements.txt`; tools in the dev file).
+- Lint/types: `ruff check app tests` (minimal rule set, 54 legacy findings pending) · `mypy` (strict; targets from
+  `pyproject.toml`; enforced as step 4/4 of `check_health.py`).
+- Logging: no `print(` in `app/`; use `logging.getLogger(__name__)`. Entry points call `configure_logging()`
+  (`app/logging_config.py`, level from `LOG_LEVEL`). The alerts CLI output now goes to stderr via logging.
 - App: `streamlit run app/ui/streamlit_app.py` · Alerts CLI: `python -m app.alerts.run --dry-run`
 - Root-level `test_*.py` hit the live Gemini API. They are not the suite. Never add tests there.
 

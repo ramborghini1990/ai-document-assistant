@@ -1,0 +1,15 @@
+# Tool configuration only (the app is not packaged). Pytest keeps its own pytest.ini.
+
+[tool.mypy]
+python_version = "3.12"
+# Strict typing is enforced on the pure domain modules below; the rest of app/ is still untyped legacy.
+files = ["app/extraction", "app/alerts", "app/reporting/analytics.py"]
+strict = true
+explicit_package_bases = true
+# Do not report errors from the (not yet strict) modules these ones import.
+follow_imports = "silent"
+
+[tool.ruff.lint]
+# Minimal gate: syntax errors, undefined names, unused imports/variables. The existing findings
+# (E402, F401, ...) are tracked for a dedicated cleanup step.
+select = ["E4", "E7", "E9", "F"]

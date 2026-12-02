@@ -1,6 +1,9 @@
+import logging
 from typing import List, Dict, Any, Optional
 from app.rag.embeddings import get_batch_embeddings
 from app.rag.vectorstore import get_chroma_collection
+
+logger = logging.getLogger(__name__)
 
 
 def retrieve_relevant_chunks(
@@ -42,7 +45,7 @@ def retrieve_relevant_chunks(
             include=["documents", "metadatas", "distances"]
         )
     except Exception as e:
-        print(f"Warning in retrieval query: {e}")
+        logger.warning("retrieval_query_failed error=%s", e)
         return []
 
     retrieved_chunks = []

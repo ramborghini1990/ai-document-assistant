@@ -1,7 +1,8 @@
 """Dispatcher: aggregates pending alerts per recipient into a single digest and logs results."""
+import logging
 import uuid
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 from datetime import date
 from app.config import ALERT_MAX_OVERDUE_DAYS
 from app.alerts.store import (
@@ -12,6 +13,8 @@ from app.alerts.store import (
 )
 from app.alerts.scanner import scan_deadlines, Alert
 from app.alerts.notifiers import SmtpEmailNotifier, TwilioSmsNotifier
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -49,7 +52,8 @@ def check_dispatch_readiness(today: Optional[date] = None) -> DispatchReadiness:
         blockers.append(f"Ci sono {len(deadlines)} scadenze attive, ma nessuna ha raggiunto una soglia di avviso o è scaduta "
                         f"da meno di {ALERT_MAX_OVERDUE_DAYS} giorni: oggi non c'è nulla da inviare.")
 
-    def channel_problem(name: str, recipients: list, client) -> Optional[str]:
+    def channel_problem(name: str, recipients: List[Dict[str, Any]],
+                        client: Union[SmtpEmailNotifier, TwilioSmsNotifier]) -> Optional[str]:
         if not recipients or client.configured:
             return None
         return (f"Canale {name} non configurato: {len(recipients)} destinatari non raggiungibili. "
@@ -144,7 +148,7 @@ def dispatch_alerts(
         body = build_email_digest(pending_alerts)
 
         if dry_run:
-            print(f"[DRY-RUN EMAIL to {addr}]\n{subject}\n{body}\n")
+            logger.info("dry_run channel=email to=%s subject=%r\n%s", addr, subject, body)
             stats["sent_email"] += len(pending_alerts)
             continue
 
@@ -174,7 +178,7 @@ def dispatch_alerts(
 
             msg_txt = f"Avviso: {a.description} scade il {a.due_date} ({a.days_left} gg rimasti)."
             if dry_run:
-                print(f"[DRY-RUN SMS to {addr}]: {msg_txt}")
+                logger.info("dry_run channel=sms to=%s message=%s", addr, msg_txt)
                 stats["sent_sms"] += 1
                 continue
 

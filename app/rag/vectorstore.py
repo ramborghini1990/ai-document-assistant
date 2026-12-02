@@ -1,6 +1,9 @@
+import logging
 import os
 from typing import List, Dict, Any
 import chromadb
+
+logger = logging.getLogger(__name__)
 
 # مسیر ذخیره‌سازی داده‌های وکتور دیتابیس در ریشه پروژه
 CHROMA_DATA_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "chroma_data")
@@ -69,7 +72,7 @@ def remove_document_from_chromadb(document_name: str, collection_name: str = "do
         collection = get_or_create_collection(collection_name)
         collection.delete(where={"document_name": document_name})
     except Exception as e:
-        print(f"Warning: Failed to delete chunks for {document_name}: {e}")
+        logger.warning("chroma_delete_failed document=%s error=%s", document_name, e)
 
 
 def clear_chroma_collection(collection_name: str = "document_chunks") -> None:

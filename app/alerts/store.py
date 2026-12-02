@@ -1,12 +1,15 @@
+import logging
 import sqlite3
 import json
 from contextlib import contextmanager
 from app.config import get_db_path
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, Iterable, Iterator, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def get_connection():
+def get_connection() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(get_db_path(), timeout=30)
     conn.row_factory = sqlite3.Row
     try:
@@ -116,8 +119,8 @@ def add_recipient(recipient_id: str, channel: str, address: str) -> bool:
             """, (recipient_id, channel, address))
             conn.commit()
             return True
-    except Exception as e:
-        print(f"Error adding recipient: {e}")
+    except Exception:
+        logger.exception("add_recipient_failed channel=%s", channel)
         return False
 
 
@@ -169,8 +172,8 @@ def deactivate_deadlines_for_document(source_document: str) -> int:
         conn.commit()
         return cur.rowcount
 
-def deactivate_missing_deadlines(keep_ids, source_documents) -> int:
-    """غیرفعال کردن سررسیدهای تغییریافته یا حذف‌شده."""
+def deactivate_missing_deadlines(keep_ids: Iterable[str], source_documents: Iterable[str]) -> int:
+    """Deactivate the deadlines of the given documents that are no longer produced (changed or removed)."""
     docs = list(source_documents)
     if not docs:
         return 0

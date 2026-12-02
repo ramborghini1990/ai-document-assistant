@@ -1,7 +1,7 @@
 import json
 import re
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 from app.ai.gemini import generate_structured_json
 from app.extraction.calculators import compute_value, compute_expiry_date
 from app.extraction.normalizer import count_standalone_numbers, normalize_date, normalize_number, normalize_plate
@@ -29,6 +29,7 @@ def normalize_field(fdef: FieldDef, raw_value: Any, ok_status: str = "EXTRACTED"
         return {"raw_value": None, "normalized_value": None, "status": "MISSING"}
 
     raw = str(raw_value).strip()
+    norm: Union[str, float, None]
     if fdef.type == "date":
         norm = normalize_date(raw)
         if not _valid_iso_date(norm):

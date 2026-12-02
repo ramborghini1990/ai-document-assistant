@@ -74,7 +74,8 @@ def dataframe_to_records(df: pd.DataFrame, original: List[Dict[str, Any]], schem
             "warnings": warnings
         }
         # the record keeps its identity through edits, so its deadlines keep their ids and alert history
-        if (orig or {}).get("record_key"):
-            rec_out["record_key"] = orig["record_key"]
+        record_key = (orig or {}).get("record_key")
+        if record_key:
+            rec_out["record_key"] = record_key
         out.append(rec_out)
     return out

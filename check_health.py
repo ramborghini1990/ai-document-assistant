@@ -23,7 +23,7 @@ if str(ROOT_DIR) not in sys.path:
 
 
 def check_schemas() -> bool:
-    print("[1/3] Validating Schema Registry & Declarative Routing Rules...")
+    print("[1/4] Validating Schema Registry & Declarative Routing Rules...")
     try:
         from app.extraction.registry import reload_registry
         from app.extraction.pipeline import classify_document
@@ -69,7 +69,7 @@ def check_schemas() -> bool:
 
 
 def check_database_initialization() -> bool:
-    print("[2/3] Validating SQLite Database & Alert Tables Schema...")
+    print("[2/4] Validating SQLite Database & Alert Tables Schema...")
     try:
         from app.database.database import init_db
         from app.alerts.store import ensure_alert_tables
@@ -84,7 +84,7 @@ def check_database_initialization() -> bool:
 
 
 def run_test_suite() -> bool:
-    print("[3/3] Executing Complete Pytest Test Suite...")
+    print("[3/4] Executing Complete Pytest Test Suite...")
     # اجرای تمام تست‌ها بدون فیلتر کردن کاذب
     res = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
@@ -98,6 +98,24 @@ def run_test_suite() -> bool:
         return False
 
 
+def run_typing_gate() -> bool:
+    print("[4/4] Enforcing strict typing (mypy: app/extraction, app/alerts, app/reporting/analytics.py)...")
+    res = subprocess.run(
+        [sys.executable, "-m", "mypy"],  # targets and strictness come from pyproject.toml
+        cwd=str(ROOT_DIR), capture_output=True, text=True,
+    )
+    output = (res.stdout + res.stderr).strip()
+    if res.returncode == 0:
+        print(f"   [OK] {output.splitlines()[-1] if output else 'mypy clean'}")
+        return True
+    if "No module named mypy" in output:
+        print("   [FAIL] mypy is not installed. Run: pip install -r requirements-dev.txt")
+    else:
+        print(output)
+        print(f"   [FAIL] mypy reported errors (exit code {res.returncode}).")
+    return False
+
+
 def main():
     print("==================================================")
     print("   AI DOCUMENT INTELLIGENCE - HEALTHCHECK SUITE   ")
@@ -105,9 +123,10 @@ def main():
     ok_schemas = check_schemas()
     ok_db = check_database_initialization()
     ok_tests = run_test_suite()
+    ok_types = run_typing_gate()
 
     print("--------------------------------------------------")
-    if ok_schemas and ok_db and ok_tests:
+    if ok_schemas and ok_db and ok_tests and ok_types:
         print("STATUS: ALL SYSTEMS HEALTHY & COMPLIANT (100% OPERATIONAL)")
         print("==================================================")
         sys.exit(0)

@@ -4,10 +4,18 @@
 - **Current Milestone:** Step 8.5 Completed (Architectural Hardening & Governance, Derived Dates, Chat Structured Context) 🟢
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 147/147 Automated Pytest Tests Passing (100% Green) — verified via `python check_health.py`.
+- **Test Suite Status:** 216/216 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Prep Step 1: reproducible environment, strict mypy gate, structured logging
+- `requirements.txt` now holds only the direct runtime dependencies, each pinned (`streamlit==1.64.0`, the version the suite runs on); duplicates removed. `requirements-dev.txt` adds pinned `pytest`, `mypy`, `ruff` and the `types-python-dateutil` / `pandas-stubs` stubs.
+- `pyproject.toml`: `mypy --strict` on `app/extraction`, `app/alerts` and `app/reporting/analytics.py` (34 errors fixed, no behaviour change; `tests/test_calculators.py` pins `compute_value` and expiry rules first); minimal ruff rule set (`E4`, `E7`, `E9`, `F`), 54 legacy findings left for a cleanup step. `check_health.py` has a fourth step that runs mypy and fails the gate on any typing error.
+- Removed the process-wide `warnings.filterwarnings("ignore")` from `app/ai/gemini.py`; no import-time warnings appear under `-W default`. `pytest.ini` filters are unchanged.
+- Replaced all 12 `print(` calls in `app/` with `logging`; new `app/logging_config.py` (`configure_logging()`, `LOG_LEVEL`), called from `app/alerts/run.py` and `render_ui()`. The alerts CLI now writes to stderr through logging. Recipient addresses are logged at INFO only in `--dry-run`; notifier simulations log them at DEBUG.
+- New tests: `test_logging_config.py`, `test_logging_behaviour.py` (including the `python -m app.alerts.run` subprocess check), `test_no_print_no_global_warnings.py`, `test_calculators.py`. Suite: 216 passed (was 169).
+- Known, not changed: `check_health.py` step 2 calls `init_db()` on the default database path; `app/ai/gemini.py` still imports `google.genai` outside `app/ai/providers/`.
 
 ### Phase 0–27 (Baseline MVP & Multimodal Core)
 - پیاده‌سازی پایپ‌لاین RAG بدون فریم‌ورک‌های واسط (Framework-Free) با پایتون خالص، Google GenAI، ChromaDB و SQLite.

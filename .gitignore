@@ -13,3 +13,6 @@ chroma_data/
 Thumbs.db
 repomix-output.xml
 CLAUDE.local.md
+# Tool caches
+.mypy_cache/
+.ruff_cache/

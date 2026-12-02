@@ -12,7 +12,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from app.extraction.registry import SchemaDef, list_modules
 
@@ -102,7 +102,7 @@ def build_routing_plan(pages_by_doc: Dict[str, List[Dict[str, Any]]],
 
 
 # ----------------------------------------------------------------------------- execution
-def _processed(res: Dict[str, Any]) -> set:
+def _processed(res: Dict[str, Any]) -> Set[Any]:
     """Documents already handled for a schema (also understands results from the manual tab)."""
     return set(res.get("processed_documents") or []) | {r.get("source_document") for r in res.get("records", [])}
 
@@ -131,7 +131,9 @@ def run_batch_extraction(
     A failing document never stops the batch. Returns {(module_id, schema): result}.
     """
     if extract_fn is None:
-        from app.extraction.extractor import extract_structured_data as extract_fn  # lazy: needs SDK
+        from app.extraction.extractor import extract_structured_data as default_extract_fn  # lazy: needs SDK
+        extract_fn = default_extract_fn
+    fn = extract_fn
 
     results: Dict[Route, Dict[str, Any]] = {}
     if not tasks:
@@ -139,7 +141,7 @@ def run_batch_extraction(
 
     def _one(task: Task) -> Dict[str, Any]:
         doc, mid, sname = task
-        return extract_fn(pages_by_doc[doc], sname, module_id=mid, source_document=doc)
+        return fn(pages_by_doc[doc], sname, module_id=mid, source_document=doc)
 
     with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(tasks)))) as pool:
         futures = {pool.submit(_one, t): t for t in tasks}

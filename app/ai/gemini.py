@@ -1,7 +1,7 @@
+import logging
 import os
 import re
 import time
-import warnings
 from typing import List, Any, Optional
 from dotenv import load_dotenv
 from google import genai
@@ -10,7 +10,8 @@ from google.genai.errors import APIError
 
 from app.config import GEMINI_MODEL
 
-warnings.filterwarnings("ignore")
+logger = logging.getLogger(__name__)
+
 load_dotenv()
 
 # حفظ متغیر MODEL_NAME برای جلوگیری از شکست ایمپورت‌های سایر ماژول‌ها
@@ -106,7 +107,7 @@ def generate_structured_json(
         if attempt < max_attempts - 1:
             wait_match = re.search(r"retry in ([\d\.]+)s", last_error, re.IGNORECASE)
             delay = int(float(wait_match.group(1))) + 2 if wait_match else 25
-            print(f"\n⏳ Google quota cooling down. Waiting {delay}s for window reset (attempt {attempt+1}/{max_attempts})...")
+            logger.warning("quota_cooldown wait_s=%s attempt=%s/%s", delay, attempt + 1, max_attempts)
             time.sleep(delay)
 
     raise RuntimeError(f"All API keys rate-limited or busy. Details: {last_error}")

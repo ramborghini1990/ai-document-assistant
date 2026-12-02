@@ -255,8 +255,8 @@ def _yoy(total: Series, years: Tuple[int, ...]) -> Tuple[YoY, ...]:
         common = [m for m in range(12) if total.values[y][m] is not None and total.values[y - 1][m] is not None]
         if not common:
             continue
-        cur = math.fsum(total.values[y][m] for m in common)
-        base = math.fsum(total.values[y - 1][m] for m in common)
+        cur = math.fsum(v for m in common if (v := total.values[y][m]) is not None)       # `common` holds only
+        base = math.fsum(v for m in common if (v := total.values[y - 1][m]) is not None)  # non-None months
         out.append(YoY(y, y - 1, len(common), cur, base, cur - base, (cur - base) / abs(base) * 100 if base else None))
     return tuple(out)
 
@@ -290,8 +290,8 @@ def analyze_records(module_id: str, schema: SchemaDef, records: List[Dict[str, A
 
     for rec in records or []:
         fields = rec.get("fields") or {}
-        values = [(i, _number(fields.get(m["field"]))) for i, m in enumerate(metrics)]
-        values = [(i, v) for i, v in values if v is not None]
+        raw_values = [(i, _number(fields.get(m["field"]))) for i, m in enumerate(metrics)]
+        values = [(i, v) for i, v in raw_values if v is not None]
         if not values:
             continue                                     # nothing to aggregate in this record
         period = None

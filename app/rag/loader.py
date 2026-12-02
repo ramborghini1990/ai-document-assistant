@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 from typing import List, Dict, Any, Tuple
 import pandas as pd
@@ -13,9 +14,11 @@ try:
 except ImportError:
     PYMUPDF_AVAILABLE = False
 
+logger = logging.getLogger(__name__)
+
 
 def _transcribe_page_image(pil_img: Image.Image, page_num: int, filename: str) -> str:
-    """ارسال تصویر صفحه اسکن‌شده به هوش مصنوعی جهت بازخوانی متن و جداول."""
+    """Send a scanned page image to the vision model to transcribe its text and tables."""
     if pil_img.mode != "RGB":
         pil_img = pil_img.convert("RGB")
 
@@ -33,7 +36,7 @@ def _transcribe_page_image(pil_img: Image.Image, page_num: int, filename: str) -
         text = transcribe_image_with_vision(pil_img, vision_prompt)
         return text.strip() if text else ""
     except Exception as e:
-        print(f"Warning: OCR failed for {filename} (Page {page_num}): {str(e)}")
+        logger.warning("ocr_failed file=%s page=%s error=%s", filename, page_num, e)
         return ""
 
 

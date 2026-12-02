@@ -373,6 +373,8 @@ def render_platform_pipeline(preferred_module: str) -> None:
 
 
 def render_ui():
+    from app.logging_config import configure_logging  # local: this module patches sys.path before its app.* imports
+    configure_logging()  # idempotent: Streamlit re-runs this script on every interaction
     favicon = None
     try:
         if FAVICON_PATH.is_file():
