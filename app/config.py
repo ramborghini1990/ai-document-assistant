@@ -27,3 +27,21 @@ ALERT_MAX_OVERDUE_DAYS: int = int(os.getenv("ALERT_MAX_OVERDUE_DAYS", "30"))
 def get_db_path() -> str:
     """دریافت پویای مسیر فایل دیتابیس با اولویت متغیر محیطی ASSISTANT_DB_PATH."""
     return os.getenv("ASSISTANT_DB_PATH", "assistant.db")
+
+
+# --- Tenancy (ADR-012): a single-company on-prem install runs entirely under this tenant ---
+DEFAULT_TENANT_ID: str = "default"
+
+
+def get_default_tenant_id() -> str:
+    """Return the tenant used when a repository call names none.
+
+    Read from the environment on every call (like `get_db_path`) so tests can override it. Unset means
+    `DEFAULT_TENANT_ID`; a variable that is set but blank is a configuration error, never a silent fallback.
+    """
+    value = os.getenv("DEFAULT_TENANT_ID")
+    if value is None:
+        return DEFAULT_TENANT_ID
+    if not value.strip():
+        raise ValueError("DEFAULT_TENANT_ID is set but blank: unset it or give it a value.")
+    return value

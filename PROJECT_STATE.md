@@ -4,10 +4,18 @@
 - **Current Milestone:** Step 8.5 Completed (Architectural Hardening & Governance, Derived Dates, Chat Structured Context) 🟢
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 335/335 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 514/514 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Prep Step 4: tenant-scoped storage repositories and ISO 14001 audit trail
+- New `app/storage/`: Protocols in `protocols.py` (`DocumentRepository` with persisted page text, `ExtractionRepository`, `ReviewRepository`, `DeadlineRepository`) and SQLite implementations (`sqlite_documents.py`, `sqlite_extractions.py`, `sqlite_reviews.py`, `sqlite_deadlines.py`) on scoped connections (`connection.py`). `build_sqlite_repositories()` in `factory.py` assembles them. The package imports only stdlib, `app.config` and `app.domain`; `app/storage` is a strict mypy target.
+- Tenancy (ADR-012): `DEFAULT_TENANT_ID` and `get_default_tenant_id()` in `app/config.py`. Every repository method takes keyword-only `tenant_id`; `None` resolves to the default, a blank value raises, and a row of another tenant behaves as missing and is never overwritten (`NotFound`, `DocumentIdConflict`, `DeadlineIdConflict` in `errors.py`).
+- Schema, additive only (`ensure_storage_tables()` in `schema.py`): new tables `document_pages`, `extraction_results`, `extraction_records`, `review_events`; nullable `tenant_id` and `documents.removed_at` on the legacy `documents` and `deadlines`; rows without a tenant are stamped with the default tenant. The migration is idempotent but not atomic (documented in the module docstring). Called from `tests/conftest.py` and `check_health.py` step 2.
+- Audit trail: `review_events` is append-only (UPDATE and DELETE triggers abort), stores old and new `FieldValue`, a caller-supplied non-blank `reviewer_id` and a UTC ISO-8601 timestamp from an injectable clock (`clock.py`). Document removal soft-deletes the row and hard-deletes page text and extraction records; review events are kept. `documents.uploaded_at` is written from the same clock.
+- Not wired yet: the UI, pipeline and alerts CLI still use the legacy functions. Not done, recorded in `docs/adr/0001-phase2-service-layer.md`: `tenant_id` on `users`, `conversations`, `messages`, `alert_log`, `alert_recipients`, `company_profile` (the last two need a table rebuild), tenant in Chroma collections, a shared unit of work in `app/services/`.
+- New tests: `tests/test_storage_tenancy.py`, `test_storage_schema.py`, `test_storage_documents.py`, `test_storage_extractions.py`, `test_storage_reviews.py`, `test_storage_deadlines.py`. Suite: 514 passed (was 335); mypy strict clean on 31 source files. Local rules in `app/storage/CLAUDE.md`.
 
 ### 2026-12-02 — Prep Step 3: per-document UUID identity (document_id)
 - Each upload gets a fresh uuid4 `document_id` (`process_single_document` in `app/ui/streamlit_app.py`, `create_document(document_id=)` in `app/database/database.py`). It is stamped on chunk metadata (`app/rag/chunker.py`, `app/rag/vectorstore.py`) and on records as `source_document_id` (`app/extraction/extractor.py`, `app/extraction/pipeline.py` `doc_ids=`, `app/extraction/review.py`, `Record` in `app/domain/models.py`). `source_document` stays a display name; every new parameter is an optional keyword.

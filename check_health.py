@@ -73,9 +73,11 @@ def check_database_initialization() -> bool:
     try:
         from app.database.database import init_db
         from app.alerts.store import ensure_alert_tables
+        from app.storage.schema import ensure_storage_tables
 
         init_db()
         ensure_alert_tables()
+        ensure_storage_tables()
         print("   [OK] Database connection and table schemas verified.")
         return True
     except Exception as e:
@@ -99,7 +101,7 @@ def run_test_suite() -> bool:
 
 
 def run_typing_gate() -> bool:
-    print("[4/4] Enforcing strict typing (mypy: app/domain, app/extraction, app/alerts, app/reporting/analytics.py)...")
+    print("[4/4] Enforcing strict typing (mypy: app/domain, app/storage, app/extraction, app/alerts, app/reporting/analytics.py)...")
     res = subprocess.run(
         [sys.executable, "-m", "mypy"],  # targets and strictness come from pyproject.toml
         cwd=str(ROOT_DIR), capture_output=True, text=True,

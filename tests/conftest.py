@@ -23,12 +23,15 @@ def isolated_database(monkeypatch):
     فیکسچر خودکار: برای تمام تست‌ها یک پایگاه داده موقت و ایزوله در حافظه/تمپ می‌سازد
     تا دیتابیس اصلی پروژه (assistant.db) هرگز دستکاری یا آلوده نشود.
     """
+    from app.storage.schema import ensure_storage_tables   # local import: keeps the legacy E402 count unchanged
+
     temp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
     temp_db.close()
 
     monkeypatch.setenv("ASSISTANT_DB_PATH", temp_db.name)
     init_db()
     ensure_alert_tables()
+    ensure_storage_tables()
 
     yield temp_db.name
 

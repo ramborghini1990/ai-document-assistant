@@ -9,10 +9,11 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 335 tests green / mypy strict clean (4 gate steps).
-- Active phase: **Phase 2 prep** (see `docs/adr/0001-phase2-service-layer.md`). Prep Steps 1-3 done
+  1 fallback / 514 tests green / mypy strict clean (4 gate steps).
+- Active phase: **Phase 2 prep** (see `docs/adr/0001-phase2-service-layer.md`). Prep Steps 1-4 done
   (pinned deps, strict mypy gate, logging; typed models in `app/domain/models.py`; per-upload
-  `document_id` across RAG, records and deadlines); next: storage Protocols and service-layer extraction.
+  `document_id` across RAG, records and deadlines; tenant-scoped repositories and append-only review
+  audit trail in `app/storage/`); next: service-layer extraction (`app/services/`).
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.
