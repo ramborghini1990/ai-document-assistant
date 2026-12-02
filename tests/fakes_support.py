@@ -2,7 +2,8 @@
 
 A plain module (not a conftest) so both suites import it by the same name: `tests/` is on `sys.path` through
 `tests/conftest.py`."""
-from typing import Any, Dict, List, Optional, Sequence
+import dataclasses
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.extraction.extractor import finalize_record, normalize_field
 from app.extraction.registry import resolve_schema
@@ -102,3 +103,41 @@ class FakeExtractor:
         if self.extra_key:
             record["surprise"] = 1
         return {"schema": schema_name, "module_id": module_id, "records": [record]}
+
+
+class BytesLoader:
+    """Reads a staged / uploaded file as UTF-8 text, one page. A body starting with `ERROR:` simulates an unreadable file."""
+
+    def load(self, file: Any, filename: str) -> List[Dict[str, Any]]:
+        file.seek(0)
+        text = file.read().decode("utf-8")
+        if text.startswith("ERROR:"):
+            raise ValueError(text)
+        return [{"page_number": 1, "text": text, "is_scanned": False}]
+
+
+class ManualJobQueue:
+    """A `JobQueue` that only records what was enqueued; the test decides when (and whether) the job runs.
+    `fail_with` makes `enqueue` raise, like a broker that is down."""
+
+    def __init__(self) -> None:
+        self.enqueued: List[Tuple[str, str]] = []
+        self.fail_with: Optional[Exception] = None
+        self._ctx: Any = None
+
+    def bind(self, ctx: Any) -> None:
+        self._ctx = ctx
+
+    def enqueue(self, job_id: str, tenant_id: str) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.enqueued.append((job_id, tenant_id))
+
+    def run_next(self) -> None:
+        from app.services.jobs import run_job
+        job_id, tenant_id = self.enqueued.pop(0)
+        run_job(dataclasses.replace(self._ctx, tenant_id=tenant_id), job_id)
+
+    def run_all(self) -> None:
+        while self.enqueued:
+            self.run_next()

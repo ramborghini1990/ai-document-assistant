@@ -158,6 +158,67 @@ class ExtractionOut(BaseModel):
     changed_routes: List[RouteRef]
     routed_to: Dict[str, RouteRef]
 
+    @classmethod
+    def of(cls, outcome: Any) -> "ExtractionOut":
+        """From a service `ExtractionOutcome` (attribute access only: this module imports nothing from `app`)."""
+        return cls(
+            n_tasks=outcome.n_tasks, total_records=outcome.total_records, errors=dict(outcome.errors),
+            changed_routes=[RouteRef.of(r) for r in outcome.changed_routes],
+            routed_to={document_id: RouteRef.of(r) for document_id, r in outcome.routed_to.items()})
+
+
+# ----------------------------------------------------------------------------- background jobs (ADR 0003)
+JobStatusName = Literal["queued", "running", "succeeded", "failed"]
+JobKindName = Literal["ingest_document", "extract_manual", "extract_pipeline"]
+
+
+class JobProgressOut(BaseModel):
+    """`done / total` as reported by the running service (documents for an extraction; a 0-100 scale for an ingestion).
+    `0 / 0` until the job reports something."""
+
+    done: int
+    total: int
+
+
+class JobErrorOut(BaseModel):
+    """A failed job's reason. `code` is the same string the synchronous endpoints use in their error envelope;
+    `internal_error` carries a generic message (the detail is in the server log only)."""
+
+    code: str
+    message: str
+
+
+class JobOut(BaseModel):
+    """One job. Poll `GET /v1/jobs/{job_id}` until `status` is `succeeded` or `failed`. A successful ingestion fills
+    `ingestion`; a successful extraction fills `extraction` (its `routed_to` is the mapping to send with the next pipeline
+    run). A failed job fills `error`. A job that fails is still a 200: the failure is the job's state."""
+
+    job_id: str
+    kind: JobKindName
+    status: JobStatusName
+    requested_by: str
+    created_at: str
+    started_at: Optional[str]
+    finished_at: Optional[str]
+    progress: JobProgressOut
+    ingestion: Optional[IngestOut]
+    extraction: Optional[ExtractionOut]
+    error: Optional[JobErrorOut]
+
+    @classmethod
+    def of(cls, view: Any) -> "JobOut":
+        """From a service `JobView` (attribute access only)."""
+        job = view.job
+        error = None if job.error_code is None else JobErrorOut(
+            code=job.error_code, message=job.error_message or job.error_code)
+        return cls(
+            job_id=job.job_id, kind=job.kind, status=_enum_value(job.status), requested_by=job.requested_by,
+            created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
+            progress=JobProgressOut(done=job.progress_done, total=job.progress_total),
+            ingestion=None if view.ingestion is None else IngestOut.model_validate(view.ingestion),
+            extraction=None if view.extraction is None else ExtractionOut.of(view.extraction),
+            error=error)
+
 
 # ----------------------------------------------------------------------------- review
 class FieldValueOut(ResponseModel):

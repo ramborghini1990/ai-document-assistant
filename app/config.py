@@ -45,3 +45,52 @@ def get_default_tenant_id() -> str:
     if not value.strip():
         raise ValueError("DEFAULT_TENANT_ID is set but blank: unset it or give it a value.")
     return value
+
+# --- Background jobs (ADR 0003). Read from the environment on every call, like `get_db_path`. ---
+JOB_BACKENDS = ("sync", "thread", "celery")
+
+
+def get_job_backend() -> str:
+    """`JOB_BACKEND`: `thread` (default, in-process pool), `sync` (runs inside the request; tests) or `celery`.
+    A value that is set but blank or unknown is a configuration error, never a silent fallback."""
+    value = os.getenv("JOB_BACKEND")
+    if value is None:
+        return "thread"
+    if value not in JOB_BACKENDS:
+        raise ValueError(f"JOB_BACKEND must be one of {', '.join(JOB_BACKENDS)} (got {value!r}).")
+    return value
+
+
+def get_job_staging_dir() -> Path:
+    """`JOB_STAGING_DIR`: where uploads wait for their ingestion job. Default `data/job_staging` under the project.
+    API and workers must share it."""
+    value = os.getenv("JOB_STAGING_DIR")
+    if value is None:
+        return ROOT_DIR / "data" / "job_staging"
+    if not value.strip():
+        raise ValueError("JOB_STAGING_DIR is set but blank: unset it or give it a path.")
+    return Path(value)
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a positive whole number of seconds (got {value!r}).") from None
+    if number <= 0:
+        raise ValueError(f"{name} must be a positive whole number of seconds (got {value!r}).")
+    return number
+
+
+def get_job_stale_seconds() -> int:
+    """`JOB_STALE_SECONDS` (default 900): a running job without a heartbeat for this long is failed (`worker_lost`).
+    Keep it above the longest single model call."""
+    return _positive_int_env("JOB_STALE_SECONDS", 900)
+
+
+def get_job_queue_ttl_seconds() -> int:
+    """`JOB_QUEUE_TTL_SECONDS` (default 3600): a job still queued after this long is failed (`expired`)."""
+    return _positive_int_env("JOB_QUEUE_TTL_SECONDS", 3600)

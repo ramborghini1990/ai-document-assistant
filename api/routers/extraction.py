@@ -6,7 +6,7 @@ from typing import Mapping, Optional, Tuple
 from fastapi import APIRouter
 
 from api.deps import Ctx
-from api.schemas import ExtractionOut, ManualExtractionIn, PipelineExtractionIn, RouteRef
+from api.schemas import ExtractionOut, ManualExtractionIn, PipelineExtractionIn
 from app.services import extraction as extraction_service
 from app.services.results import ExtractionOutcome
 
@@ -14,10 +14,7 @@ router = APIRouter(prefix="/extraction", tags=["extraction"])
 
 
 def _outcome(outcome: ExtractionOutcome) -> ExtractionOut:
-    return ExtractionOut(
-        n_tasks=outcome.n_tasks, total_records=outcome.total_records, errors=dict(outcome.errors),
-        changed_routes=[RouteRef.of(r) for r in outcome.changed_routes],
-        routed_to={document_id: RouteRef.of(r) for document_id, r in outcome.routed_to.items()})
+    return ExtractionOut.of(outcome)
 
 
 @router.post("/manual")

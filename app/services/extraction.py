@@ -91,6 +91,12 @@ def _require_route(module_id: str, schema_name: str) -> None:
         raise ExtractionFailed(f"Schema non valido: {module_id}::{schema_name}") from exc
 
 
+def require_route(module_id: str, schema_name: str) -> None:
+    """Raises `ExtractionFailed` unless (module, schema) is in the registry. Lets a caller (the job submission) refuse a
+    bad route before it queues anything; `run_*_extraction` still checks it again."""
+    _require_route(module_id, schema_name)
+
+
 def _require_reviewer_for_edits(ctx: ServiceContext, targets: Sequence[Tuple[StoredDocument, str]]) -> None:
     """Refuse the whole request, before any model call or replacement, when a blank reviewer would have to discard
     EDITED values: the audit of those values needs a reviewer (checked once per request, never per document)."""

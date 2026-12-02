@@ -159,9 +159,9 @@ def _protocol_classes():
 
 
 @pytest.mark.offline
-def test_there_are_four_repository_protocols():
+def test_there_are_five_repository_protocols():
     assert sorted(c.__name__ for c in _protocol_classes()) == [
-        "DeadlineRepository", "DocumentRepository", "ExtractionRepository", "ReviewRepository"]
+        "DeadlineRepository", "DocumentRepository", "ExtractionRepository", "JobRepository", "ReviewRepository"]
 
 
 @pytest.mark.offline
@@ -183,7 +183,8 @@ def test_the_sqlite_classes_implement_exactly_the_protocol_methods():
     from app.storage.factory import build_sqlite_repositories
     repos = build_sqlite_repositories()
     pairs = {"DocumentRepository": repos.documents, "ExtractionRepository": repos.extractions,
-             "ReviewRepository": repos.reviews, "DeadlineRepository": repos.deadlines}
+             "ReviewRepository": repos.reviews, "DeadlineRepository": repos.deadlines,
+             "JobRepository": repos.jobs}
     for proto in _protocol_classes():
         impl = pairs[proto.__name__]
         impl_methods = _public_methods(type(impl))
@@ -193,7 +194,7 @@ def test_the_sqlite_classes_implement_exactly_the_protocol_methods():
 
 
 @pytest.mark.offline
-def test_the_default_tenant_flows_through_all_four_repositories(monkeypatch):
+def test_the_default_tenant_flows_through_the_repositories(monkeypatch):
     from app.database.database import create_user
     from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
     from app.storage.factory import build_sqlite_repositories

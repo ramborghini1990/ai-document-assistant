@@ -13,7 +13,7 @@ SERVICES = ROOT / "app" / "services"
 UI_FILE = ROOT / "app" / "ui" / "streamlit_app.py"
 
 PRESENTATION_AND_SDKS = ("streamlit", "fastapi", "celery", "google", "openai", "httpx", "ollama", "chromadb",
-                         "app.ui")
+                         "app.ui", "worker")
 ADAPTER_ONLY = ("app.ai.gemini", "app.rag.vectorstore", "app.rag.retriever", "app.rag.embeddings",
                 "app.rag.loader", "app.database", "app.extraction.extractor")
 

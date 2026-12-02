@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 FastAPI adapter completed (`api/`, ADR 0002); next: background jobs (Celery) and Postgres.
+- **Current Milestone:** Phase 2 background jobs completed (`worker/`, `/v1/jobs`, ADR 0003); next: Postgres.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 806/806 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 1001/1001 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Phase 2: background jobs (`worker/`) and async job endpoints
+- Storage and domain: `app/domain/jobs.py` (`JobStatus` queued/running/succeeded/failed, `JobKind`), a tenant-scoped `jobs` table (`app/storage/schema.py`) and `JobRepository` / `app/storage/sqlite_jobs.py`. Every state change is one conditional `UPDATE` (compare-and-set); a terminal job never changes; status, result and error survive a restart. `FieldStatus` is untouched.
+- Services: `app/services/jobs.py` (`submit_ingestion`, `submit_manual_extraction`, `submit_pipeline_extraction`, `run_job`, `get_job`, `list_jobs`; a stale running job becomes `worker_lost`, an old queued one `expired`), `job_queues.py` (`sync` and `thread` backends), `staging.py` (uploads wait in a tenant-scoped directory), the `JobQueue` / `UploadStaging` ports, `JobsUnavailable`, optional `ServiceContext` fields, and `JOB_BACKEND`, `JOB_STAGING_DIR`, `JOB_STALE_SECONDS`, `JOB_QUEUE_TTL_SECONDS` in `app/config.py` / `app/services/bootstrap.py`. The existing services are called unchanged.
+- API: `api/routers/jobs.py` with `POST /v1/jobs/ingestion`, `/v1/jobs/extraction/manual`, `/v1/jobs/extraction/pipeline` (202 + `Location`, `X-Reviewer-ID` required) and `GET /v1/jobs`, `GET /v1/jobs/{id}` (tenant-scoped, 404 for another tenant); 503 `queue_unavailable`; `api/limits.py` applies the upload size cap to both upload endpoints (`checked_upload_name`). The synchronous endpoints are unchanged.
+- Worker: `worker/celery_app.py`, `queue.py`, `tasks.py` (JSON only, `acks_late`, no retry, concurrency 1), loaded by `bootstrap.py` by name only for `JOB_BACKEND=celery`; `celery==5.7.0` and `redis==8.2.0` in `requirements.txt`; `worker` added to the mypy targets; local rules and a manual smoke test in `worker/CLAUDE.md`; decisions in `docs/adr/0003-background-jobs.md`.
+- Accepted limits (ADR 0003): no automatic retry (ingestion is not idempotent); a staging failure leaves a `failed` job and answers 500; the `thread` backend loses queued and running jobs on a restart; one writing worker only (Chroma); API and workers must share `JOB_STAGING_DIR`; a real Redis round trip is not covered by the offline suite.
+- Suite: 1001 passed (was 806); mypy strict clean on 80 source files. New tests: `tests/test_domain_jobs.py`, `tests/test_storage_jobs.py`, `tests/services/test_service_{jobs,job_queues,staging}.py`, `tests/api/test_api_jobs.py`, `tests/worker/`.
 
 ### 2026-12-02 — Phase 2: tenant-aware FastAPI adapter (`api/`) over `app/services/`
 - New `api/`: `main.py` (`create_app(context_factory)`, `uvicorn api.main:app`), `deps.py` (per-request `ServiceContext` from `X-Tenant-ID` / `X-Reviewer-ID`; absent tenant = default tenant, blank or malformed = 400, no reviewer default), `errors.py` (one error envelope, status table for every service error), `schemas.py` (Pydantic v2 DTOs, field status pinned to `FieldStatus`), `limits.py` (upload cap before multipart parsing) and `routers/` for health, catalog, documents, routing, extraction, review and audit events, reports, deadlines, dashboard, alerts, chat and profile. Local rules in `api/CLAUDE.md`; decisions in `docs/adr/0002-api-adapter.md`.

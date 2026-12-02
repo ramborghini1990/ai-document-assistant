@@ -93,6 +93,7 @@ EXPECTED = {
     service_errors.DocumentIdConflict: (409, "document_id_conflict"),
     service_errors.DeadlineIdConflict: (409, "deadline_id_conflict"),
     service_errors.AnswerFailed: (502, "answer_failed"),
+    service_errors.JobsUnavailable: (503, "queue_unavailable"),
 }
 
 

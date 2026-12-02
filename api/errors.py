@@ -15,8 +15,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.services.errors import (AmbiguousDocumentNames, AnswerFailed, DeadlineIdConflict, DispatchBlocked,
-                                 DocumentIdConflict, ExtractionFailed, InvalidRecipient, NoDocuments, NotFound,
-                                 ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
+                                 DocumentIdConflict, ExtractionFailed, InvalidRecipient, JobsUnavailable,
+                                 NoDocuments, NotFound, ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,7 @@ SERVICE_ERRORS: Sequence[Tuple[Type[Exception], int, str]] = (
     (DeadlineIdConflict, 409, "deadline_id_conflict"),
     (DispatchBlocked, 409, "dispatch_blocked"),
     (AnswerFailed, 502, "answer_failed"),
+    (JobsUnavailable, 503, "queue_unavailable"),
 )
 
 

@@ -2,8 +2,8 @@
 
 Loaded when Claude reads or edits files in this folder.
 
-- Repositories are the only place SQL for documents, pages, extraction results, review events and deadlines
-  lives. Protocols are in `protocols.py`; SQLite implementations are `sqlite_*.py`; `factory.py` assembles them.
+- Repositories are the only place SQL for documents, pages, extraction results, review events, deadlines and
+  background jobs lives. Protocols are in `protocols.py`; SQLite implementations are `sqlite_*.py`; `factory.py` assembles them.
 - Imports: stdlib, `app.config`, `app.domain` and `app.storage` only (a test enforces it). Never `streamlit`,
   `fastapi`, a model SDK, `app.extraction`, `app.alerts` or `app.ui`. No schema, module or field name in a string
   literal: they are opaque values here, and validating them against the registry is the service's job.
@@ -18,5 +18,8 @@ Loaded when Claude reads or edits files in this folder.
 - Store and return, never compute: no recalculation, no status change, no repair. Reads are strict (`from_dict`)
   and raise `ValueError` naming the row and key. `review_events` is append-only (triggers); do not add an update
   or delete method for it.
+- `jobs` (ADR 0003): every state change is one conditional `UPDATE` that returns `False` when it does not apply
+  (wrong status, unknown id, another tenant), and a terminal job never changes. Kinds and codes are opaque strings here;
+  only the status is checked (`app.domain.jobs.JobStatus`). Params and results are JSON objects, never bytes.
 - New table or column: additive only, in `schema.py` (`ensure_storage_tables`), with a test in
   `tests/test_storage_schema.py`. Tests use the `isolated_database` fixture, never `assistant.db`.

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Callable, Optional
 
-from app.services.ports import AnswerGenerator, DocumentLoader, Embedder, ExtractFn, VectorIndex
+from app.services.ports import AnswerGenerator, DocumentLoader, Embedder, ExtractFn, JobQueue, UploadStaging, VectorIndex
 from app.storage.factory import Repositories
 
 
@@ -25,6 +25,10 @@ class ServiceContext:
     tenant_id: Optional[str] = None
     today: Callable[[], date] = date.today
     now: Callable[[], datetime] = datetime.now
+    jobs: Optional[JobQueue] = None                  # background jobs (ADR 0003): both ports are needed to submit one
+    staging: Optional[UploadStaging] = None
+    job_stale_seconds: int = 900                     # a running job with no heartbeat for this long is `worker_lost`
+    job_queue_ttl_seconds: int = 3600                # a job still queued after this long is `expired`
 
     def for_user(self, user_id: str) -> "ServiceContext":
         return replace(self, user_id=user_id, reviewer_id=user_id)

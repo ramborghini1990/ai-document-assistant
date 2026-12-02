@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Mapping, Tuple
+from typing import Mapping, Optional, Tuple
 
-from app.storage.protocols import StoredDeadline
+from app.storage.protocols import StoredDeadline, StoredJob
 
 Route = Tuple[str, str]          # (module_id, schema_name)
 
@@ -74,3 +74,13 @@ class DispatchResult:
     stats: Mapping[str, int]
     errors: Tuple[str, ...]
     dry_run: bool
+
+
+@dataclass(frozen=True)
+class JobView:
+    """A stored job plus its typed result: `ingestion` for an ingestion job and `extraction` for an extraction job, once
+    it succeeded (otherwise both are `None`). Built strictly from the stored result: a missing key is a corrupt row."""
+
+    job: StoredJob
+    ingestion: Optional[IngestResult] = None
+    extraction: Optional[ExtractionOutcome] = None

@@ -56,3 +56,8 @@ class DispatchBlocked(ServiceError):
 
 class AnswerFailed(ServiceError):
     """Retrieval or answer generation failed. No message of the exchange was saved."""
+
+
+class JobsUnavailable(ServiceError):
+    """Background jobs cannot be used right now: no queue is configured, or the queue (broker) refused the job.
+    Nothing is left running; a job row that was already created is marked failed."""

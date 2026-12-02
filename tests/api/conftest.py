@@ -11,7 +11,8 @@ from api.main import create_app
 from app.services.context import ServiceContext
 from app.storage.factory import build_sqlite_repositories
 from api_support import MODULE, REVIEWER, SCHEMA, TODAY, UploadLoader  # noqa: F401
-from fakes_support import FakeAnswers, FakeEmbedder, FakeExtractor, FakeIndex
+from app.services.staging import FilesystemStaging
+from fakes_support import FakeAnswers, FakeEmbedder, FakeExtractor, FakeIndex, ManualJobQueue
 
 
 @pytest.fixture
@@ -21,10 +22,19 @@ def fakes() -> SimpleNamespace:
 
 
 @pytest.fixture
-def base_ctx(fakes: SimpleNamespace) -> ServiceContext:
-    return ServiceContext(repos=build_sqlite_repositories(), loader=fakes.loader, embedder=fakes.embedder,
-                          index=fakes.index, answers=fakes.answers, extract_fn=fakes.extractor,
-                          today=lambda: TODAY, now=lambda: datetime(2026, 12, 2, 10, 30, 0))
+def job_queue() -> ManualJobQueue:
+    """The queue behind the job endpoints: it records what was enqueued; a test runs it with `job_queue.run_next()`."""
+    return ManualJobQueue()
+
+
+@pytest.fixture
+def base_ctx(fakes: SimpleNamespace, job_queue: ManualJobQueue, tmp_path) -> ServiceContext:
+    context = ServiceContext(repos=build_sqlite_repositories(), loader=fakes.loader, embedder=fakes.embedder,
+                             index=fakes.index, answers=fakes.answers, extract_fn=fakes.extractor,
+                             today=lambda: TODAY, now=lambda: datetime(2026, 12, 2, 10, 30, 0),
+                             jobs=job_queue, staging=FilesystemStaging(tmp_path / "staging"))
+    job_queue.bind(context)
+    return context
 
 
 @pytest.fixture

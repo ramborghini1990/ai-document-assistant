@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent.parent
 API = ROOT / "api"
 ALLOWED_APP_PREFIXES = ("app.services", "app.logging_config")
-FORBIDDEN_THIRD_PARTY = ("streamlit", "google", "openai", "chromadb", "ollama", "celery", "sqlite3", "pandas")
+FORBIDDEN_THIRD_PARTY = ("streamlit", "google", "openai", "chromadb", "ollama", "celery", "sqlite3", "pandas", "worker")
 
 
 def _imports(path: Path) -> Set[str]:

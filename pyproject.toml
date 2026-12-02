@@ -3,7 +3,7 @@
 [tool.mypy]
 python_version = "3.12"
 # Strict typing is enforced on the pure domain modules below; the rest of app/ is still untyped legacy.
-files = ["app/domain", "app/storage", "app/extraction", "app/alerts", "app/services", "app/reporting/analytics.py", "api"]
+files = ["app/domain", "app/storage", "app/extraction", "app/alerts", "app/services", "app/reporting/analytics.py", "api", "worker"]
 strict = true
 explicit_package_bases = true
 # Do not report errors from the (not yet strict) modules these ones import.
@@ -18,3 +18,8 @@ disallow_untyped_calls = false
 # Minimal gate: syntax errors, undefined names, unused imports/variables. The existing findings
 # (E402, F401, ...) are tracked for a dedicated cleanup step.
 select = ["E4", "E7", "E9", "F"]
+
+[[tool.mypy.overrides]]
+# Celery, kombu and redis ship no type information; worker/ is their only importer.
+module = ["celery", "celery.*", "kombu", "kombu.*", "redis", "redis.*"]
+ignore_missing_imports = true

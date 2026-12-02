@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
+from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue
 
 
@@ -188,4 +189,71 @@ class DeadlineRepository(Protocol):
 
     def deactivate_all(self, *, tenant_id: Optional[str] = None) -> int:
         """Tenant-scoped replacement of the global `deactivate_all_deadlines`."""
+        ...
+
+
+# ----------------------------------------------------------------------------- background jobs (ADR 0003)
+@dataclass(frozen=True)
+class StoredJob:
+    """One background job. `kind` is an opaque string here (the service validates it); timestamps are UTC ISO strings.
+
+    `params` and `result` are JSON objects exactly as stored: no upload bytes ever, only ids, names and settings.
+    `progress_done / progress_total` come from the callbacks of the service that runs the job."""
+
+    job_id: str
+    tenant_id: str
+    kind: str
+    status: JobStatus
+    requested_by: str
+    params: Mapping[str, Any]
+    created_at: str
+    progress_done: int = 0
+    progress_total: int = 0
+    result: Optional[Mapping[str, Any]] = None
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+    started_at: Optional[str] = None
+    heartbeat_at: Optional[str] = None
+    finished_at: Optional[str] = None
+
+
+class JobRepository(Protocol):
+    """Durable job state. Every transition is one conditional statement, so concurrent workers and duplicate
+    deliveries cannot both win: a method that does not apply (wrong status, unknown id, other tenant) returns `False`
+    and changes nothing. A terminal job (`succeeded` / `failed`) never changes again."""
+
+    def create(self, kind: str, requested_by: str, params: Mapping[str, Any], *,
+               tenant_id: Optional[str] = None) -> StoredJob:
+        """A new `queued` job with a fresh uuid4. `ValueError` for a blank kind or requester or non-JSON params."""
+        ...
+
+    def get(self, job_id: str, *, tenant_id: Optional[str] = None) -> Optional[StoredJob]:
+        """`None` for an unknown id or a job of another tenant. A corrupt row raises `ValueError` naming the job."""
+        ...
+
+    def list_jobs(self, *, limit: int = 50, tenant_id: Optional[str] = None) -> List[StoredJob]:
+        """Newest first, at most `limit` (1-1000)."""
+        ...
+
+    def claim_running(self, job_id: str, *, tenant_id: Optional[str] = None) -> bool:
+        """`queued -> running` (stamps `started_at` and the heartbeat). Only one caller can win."""
+        ...
+
+    def update_progress(self, job_id: str, done: int, total: int, *, tenant_id: Optional[str] = None) -> bool:
+        """While `running` only, and never backwards (a lower `done` is ignored). Also the heartbeat."""
+        ...
+
+    def mark_succeeded(self, job_id: str, result: Mapping[str, Any], *, tenant_id: Optional[str] = None) -> bool:
+        """`running -> succeeded` with the JSON result."""
+        ...
+
+    def mark_failed(self, job_id: str, error_code: str, error_message: str, *,
+                    tenant_id: Optional[str] = None) -> bool:
+        """`queued | running -> failed`."""
+        ...
+
+    def fail_if_stale(self, job_id: str, *, status: JobStatus, older_than_seconds: int, error_code: str,
+                      error_message: str, tenant_id: Optional[str] = None) -> bool:
+        """Fail the job when it is still in `status` (`queued` or `running`) and has shown no sign of life for that
+        long: `queued` counts from creation, `running` from its last heartbeat. Measured with the repository clock."""
         ...

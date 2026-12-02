@@ -5,7 +5,7 @@ will replace the adapters without touching a service.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Protocol, Sequence
+from typing import Any, BinaryIO, Dict, List, Optional, Protocol, Sequence
 
 Page = Dict[str, Any]
 Chunk = Dict[str, Any]
@@ -48,3 +48,28 @@ class ExtractFn(Protocol):
 
     def __call__(self, pages: List[Page], schema_name: str, *, module_id: Optional[str] = None,
                  source_document: str = "", source_document_id: Optional[str] = None) -> Dict[str, Any]: ...
+
+
+class JobQueue(Protocol):
+    """Hands a created job to whatever runs it (ADR 0003). The message is only the ids: the runner reads everything
+    else (kind, params, requester) from the stored job, so nothing here can widen what a job may do."""
+
+    def enqueue(self, job_id: str, tenant_id: str) -> None:
+        """`tenant_id` is already resolved (never `None`). Raises `JobsUnavailable` when the job cannot be handed over."""
+        ...
+
+
+class UploadStaging(Protocol):
+    """Where the bytes of an uploaded file wait for the job that ingests them (tenant-scoped, keyed by job id)."""
+
+    def put(self, tenant_id: str, job_id: str, source: BinaryIO) -> int:
+        """Copy `source` (from its start) and return the byte count. A failed copy leaves nothing behind."""
+        ...
+
+    def open(self, tenant_id: str, job_id: str) -> BinaryIO:
+        """Raises `NotFound` when nothing is staged for this tenant and job."""
+        ...
+
+    def delete(self, tenant_id: str, job_id: str) -> None:
+        """Idempotent."""
+        ...

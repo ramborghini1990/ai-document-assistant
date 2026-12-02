@@ -9,11 +9,11 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 806 tests green / mypy strict clean on 70 files (4 gate steps).
-- Active phase: **Phase 2** (`docs/adr/0001-phase2-service-layer.md`, `docs/adr/0002-api-adapter.md`). Prep Steps 1-5
-  done (pinned deps, strict mypy, logging; `app/domain`; per-upload `document_id`; tenant-scoped `app/storage`;
-  `app/services`, the UI only calls it). **FastAPI adapter done**: `api/` (tenant-aware `/v1` REST over the services;
-  headers are unauthenticated claims, global stores 403 for non-default tenants). Next: jobs (Celery) + Postgres.
+  1 fallback / 1001 tests green / mypy strict clean on 80 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001` service layer, `0002` API adapter, `0003` background jobs in `docs/adr/`).
+  Prep Steps 1-5 done. **FastAPI adapter done** (`api/`, tenant-aware `/v1`; headers are unauthenticated claims).
+  **Background jobs done** (`jobs` table, `/v1/jobs` 202 + polling; `worker/` Celery + Redis only when
+  `JOB_BACKEND=celery`, default in-process `thread`). Next: Postgres.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.

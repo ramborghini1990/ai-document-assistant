@@ -14,8 +14,8 @@ from fastapi import FastAPI
 
 from api.errors import install_error_handlers
 from api.limits import UploadSizeLimitMiddleware
-from api.routers import (alerts, catalog, chat, dashboard, deadlines, documents, extraction, health, profile, reports,
-                         review, routing)
+from api.routers import (alerts, catalog, chat, dashboard, deadlines, documents, extraction, health, jobs, profile,
+                         reports, review, routing)
 from app.logging_config import configure_logging
 from app.services.bootstrap import build_default_context, ensure_schema
 from app.services.context import ServiceContext
@@ -47,9 +47,9 @@ def create_app(context_factory: Optional[Callable[[], ServiceContext]] = None) -
     app = FastAPI(title="Document Intelligence & Compliance Platform API", version="1", lifespan=lifespan)
     app.state.base_context = base_context
     install_error_handlers(app)
-    app.add_middleware(UploadSizeLimitMiddleware, path=f"{API_PREFIX}/documents")
+    app.add_middleware(UploadSizeLimitMiddleware, path=(f"{API_PREFIX}/documents", f"{API_PREFIX}/jobs/ingestion"))
     app.include_router(health.router)
-    for module in (catalog, documents, routing, extraction, review, reports, deadlines, dashboard, alerts, chat,
+    for module in (catalog, documents, routing, extraction, jobs, review, reports, deadlines, dashboard, alerts, chat,
                    profile):
         app.include_router(module.router, prefix=API_PREFIX)
     return app

@@ -46,7 +46,7 @@ conversion.
 - **Errors.** One envelope `{"error": {"code", "message", "details"}}`. `NotFound` / `NoDocuments` 404;
   `UnreadableDocument`, `ExtractionFailed`, `UnknownRoute`, `ReviewRejected`, `InvalidRecipient`, validation 422;
   `StaleGrid`, `AmbiguousDocumentNames`, `DocumentIdConflict`, `DeadlineIdConflict`, `DispatchBlocked` (with `blockers`) 409;
-  `AnswerFailed` 502; oversize upload 413 (`API_MAX_UPLOAD_BYTES`, default 25 MiB, see "Upload limit"); anything else 500 with a generic
+  `AnswerFailed` 502; `JobsUnavailable` 503 (ADR 0003); oversize upload 413 (`API_MAX_UPLOAD_BYTES`, default 25 MiB, see "Upload limit"); anything else 500 with a generic
   body and the traceback in the log only. A bare `ValueError` is deliberately not mapped: a corrupt stored row is a
   defect, not a client error. The table lives in `api/errors.py` and a test checks it covers every service error.
 - **Review rows.** The service takes a DataFrame (UI-shaped); `review_rows` / `save_review_rows` wrap it so `api/`
@@ -84,8 +84,8 @@ conversion.
   a live send on blockers is 409 and sends nothing; an unconfigured channel is counted as simulated and never logged
   as `sent` (Principle 5, unchanged dispatcher).
 - **Synchronous.** Upload, extraction and chat run inside the request (plain `def` endpoints, so the event loop is not
-  blocked). Long-running work moves to jobs (Celery, 202 + polling) in a later Phase 2 step without changing the
-  services.
+  blocked). Long-running work moves to jobs (202 + polling): done in ADR 0003 as additional endpoints under `/v1/jobs`,
+  without changing the services or these synchronous endpoints.
 - **Service additions (additive, behaviour of existing functions unchanged):** `ingestion.list_tenant_documents`,
   `ingestion.require_live_documents`, `identity.ensure_user` / `is_default_tenant`, `review.review_rows` /
   `save_review_rows` / `list_audit_events`, `chat.require_conversation`, `catalog.require_module`,
@@ -116,4 +116,4 @@ conversion.
 - API key / bearer auth now: deferred to the SSO / RBAC step; a static key would not give per-user identity and would
   have to be replaced anyway.
 - Map `ValueError` to 422: rejected, it hides defects and corrupt rows as client errors.
-- Celery jobs in this step: deferred; the services are synchronous and the adapter must not change their contract.
+- Celery jobs in this step: deferred (done in ADR 0003); the services are synchronous and the adapter must not change their contract.

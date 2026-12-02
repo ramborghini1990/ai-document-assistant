@@ -8,7 +8,7 @@ It needs the base tables created by `init_db()` and
 diverging copy of a legacy table.
 
 What it does:
-- creates the new tables (`document_pages`, `extraction_results`, `extraction_records`, `review_events`),
+- creates the new tables (`document_pages`, `extraction_results`, `extraction_records`, `review_events`, `jobs`),
   each with `tenant_id NOT NULL`;
 - adds a nullable `tenant_id` (and `documents.removed_at`) to the legacy `documents` and `deadlines` tables;
 - stamps rows that have no tenant yet with the configured default tenant. Rows written later by the legacy
@@ -27,7 +27,7 @@ from typing import Tuple
 from app.config import get_default_tenant_id
 from app.storage.connection import connection
 
-NEW_TABLES: Tuple[str, ...] = ("document_pages", "extraction_results", "extraction_records", "review_events")
+NEW_TABLES: Tuple[str, ...] = ("document_pages", "extraction_results", "extraction_records", "review_events", "jobs")
 _REQUIRED_BASE_TABLES: Tuple[str, ...] = ("documents", "deadlines")
 
 _DDL = """
@@ -82,6 +82,24 @@ CREATE TABLE IF NOT EXISTS review_events (
   reason TEXT
 );
 
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+  requested_by TEXT NOT NULL,
+  params_json TEXT NOT NULL,
+  progress_done INTEGER NOT NULL DEFAULT 0,
+  progress_total INTEGER NOT NULL DEFAULT 0,
+  result_json TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  heartbeat_at TEXT,
+  finished_at TEXT
+);
+
 CREATE TRIGGER IF NOT EXISTS review_events_no_update BEFORE UPDATE ON review_events
 BEGIN SELECT RAISE(ABORT, 'review_events is append-only'); END;
 
@@ -90,6 +108,7 @@ BEGIN SELECT RAISE(ABORT, 'review_events is append-only'); END;
 
 CREATE INDEX IF NOT EXISTS ix_extraction_records_doc ON extraction_records(document_id, schema_name, position);
 CREATE INDEX IF NOT EXISTS ix_review_events_doc ON review_events(tenant_id, document_id, reviewed_at);
+CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs(tenant_id, created_at);
 """
 
 

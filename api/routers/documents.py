@@ -1,17 +1,15 @@
 """Upload, list, inspect and remove documents. Identity is the `document_id`; the file name is display only."""
 from __future__ import annotations
 
-from pathlib import PurePath
 from typing import Annotated, List
 
 from fastapi import APIRouter, File, Response, UploadFile
 
 from api.deps import ActorCtx, Ctx
-from api.errors import ApiError
-from api.limits import max_upload_bytes, measure
+from api.limits import checked_upload_name
 from api.schemas import DocumentDetailOut, DocumentOut, IngestOut
 from app.services import ingestion
-from app.services.errors import NotFound, UnreadableDocument
+from app.services.errors import NotFound
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -20,14 +18,7 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 def upload_document(ctx: ActorCtx, file: Annotated[UploadFile, File()]) -> IngestOut:
     """Read, chunk, embed and store one file under a fresh `document_id` (the same bytes twice give two ids).
     The owner is `X-Reviewer-ID`. Runs synchronously: embedding a large file takes a while."""
-    name = PurePath((file.filename or "").replace("\\", "/")).name.strip()
-    if not name:
-        raise ApiError(422, "validation_error", "Il file non ha un nome.")
-    size = measure(file.file, file.size)
-    if size > max_upload_bytes():
-        raise ApiError(413, "payload_too_large", f"File troppo grande (massimo {max_upload_bytes()} byte).")
-    if size == 0:
-        raise UnreadableDocument("Il file è vuoto.")
+    name = checked_upload_name(file)
     return IngestOut.model_validate(ingestion.ingest_document(ctx, file.file, name))
 
 

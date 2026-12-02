@@ -10,7 +10,7 @@ from app.database.database import create_user
 from app.services.context import ServiceContext
 from app.services.ingestion import ingest_document
 from app.storage.factory import build_sqlite_repositories
-from fakes_support import FakeAnswers, FakeEmbedder, FakeExtractor, FakeIndex, FakeLoader
+from fakes_support import BytesLoader, FakeAnswers, FakeEmbedder, FakeExtractor, FakeIndex, FakeLoader, ManualJobQueue
 from svc_support import TODAY
 
 
@@ -45,3 +45,24 @@ def upload(ctx: ServiceContext):
         return ingest_document(context or ctx, file, name)
 
     return _upload
+
+
+@pytest.fixture
+def queue() -> ManualJobQueue:
+    return ManualJobQueue()
+
+
+@pytest.fixture
+def staging(tmp_path):
+    from app.services.staging import FilesystemStaging
+    return FilesystemStaging(tmp_path / "staging")
+
+
+@pytest.fixture
+def jctx(ctx: ServiceContext, queue: ManualJobQueue, staging) -> ServiceContext:
+    """The default-tenant context with jobs enabled: a manual queue, real staging on a temp dir, a loader that reads
+    the staged bytes as text. `queue.run_next()` runs a job exactly as a worker would."""
+    import dataclasses
+    context = dataclasses.replace(ctx, jobs=queue, staging=staging, loader=BytesLoader())
+    queue.bind(context)
+    return context

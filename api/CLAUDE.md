@@ -1,7 +1,7 @@
 # api — local rules
 
-Loaded when Claude reads or edits files in this folder. The API is a thin, synchronous adapter over `app/services/`
-(ADR 0002): transport, validation of the request shape and DTO conversion, nothing else.
+Loaded when Claude reads or edits files in this folder. The API is a thin adapter over `app/services/` (ADR 0002):
+transport, validation of the request shape and DTO conversion, nothing else. Long work goes through jobs (ADR 0003).
 
 - Imports from `app`: `app.services.*` and `app.logging_config` only (a test scans them). Never a repository
   (`ctx.repos`), the vector index, a model, `sqlite3`, `pandas`, `streamlit` or another `app.*` package. If a router
@@ -17,11 +17,16 @@ Loaded when Claude reads or edits files in this folder. The API is a thin, synch
 - Errors: raise a service error or `ApiError`; the handlers in `errors.py` build the envelope. A new service error
   needs a row in `SERVICE_ERRORS` (a test fails otherwise). Never map a bare `ValueError`. Never put an exception
   message of an unexpected error in a response.
+- Jobs (`routers/jobs.py`): a submit answers `202` + `Location`, uses `ActorCtx` (the reviewer is the job's requester) and
+  makes one `app.services.jobs.submit_*` call; `GET /v1/jobs/{id}` is the polling endpoint (another tenant's job is a 404,
+  a failed job is still a 200 with `error`). The API never imports `worker` or `celery`: the queue is the `JobQueue` port
+  in the context. A new job kind needs a `JobKind`, a service branch, a DTO literal (pinned by a test) and a 202 test.
+  An upload endpoint must also be listed in the `UploadSizeLimitMiddleware` paths (`main.py`) and call `checked_upload_name`.
 - Review: `PUT /v1/review` carries the `version` of the grid it edited; never remove that check (positions are not stable).
   Upload size is capped twice (`limits.py`: middleware before parsing, exact check in the endpoint).
 - DTOs (`schemas.py`): requests `extra="forbid"`, no coercion; responses from `model_validate(service_result)`. The
   field status literal must equal `FieldStatus` (a test pins it): a new status is an architecture change, ask first.
-- Endpoints are plain `def` (blocking services run in the threadpool). No `st.*`, no globals; the process-wide context is
+- Endpoints are plain `def` (blocking services run in the threadpool; work that takes minutes is a job). No `st.*`, no globals; the process-wide context is
   built lazily in `create_app`.
 - Tests: `tests/api/` with `TestClient`, the fakes of `tests/fakes_support.py`, real SQLite on `isolated_database`.
   Every new endpoint needs a cross-tenant 404 (or 403 for a gated one) test and a negative test for each "never

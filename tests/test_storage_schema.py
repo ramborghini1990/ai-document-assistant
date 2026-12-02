@@ -65,7 +65,7 @@ def test_ensure_storage_tables_is_idempotent(legacy_db):
 @pytest.mark.offline
 def test_every_new_table_has_tenant_id_not_null(legacy_db):
     ensure_storage_tables()
-    assert set(NEW_TABLES) == {"document_pages", "extraction_results", "extraction_records", "review_events"}
+    assert set(NEW_TABLES) == {"document_pages", "extraction_results", "extraction_records", "review_events", "jobs"}
     for table in NEW_TABLES:
         cols = _columns(legacy_db, table)
         assert "tenant_id" in cols, table

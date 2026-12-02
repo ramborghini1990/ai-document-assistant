@@ -19,4 +19,11 @@ functions, and nothing above this layer touches a repository, the vector index o
 - Worker threads call only `extract_fn`; every repository write happens on the calling thread.
 - Still global (no tenant): the alert recipients, the company profile, conversations, and the dispatcher's read of the
   deadlines. They are wrapped here unchanged until their storage step.
+- Jobs (ADR 0003, `jobs.py`): a `submit_*` validates everything (queue, reviewer, live documents, route) before it creates
+  the row, stages the bytes and enqueues; a refused request leaves no row and no staged file, but a staging or enqueue
+  failure after the row exists leaves a `failed` row (`staging_failed`, propagated as a 500; `queue_unavailable`, a 503)
+  and removes the staged file. `run_job` claims with a
+  compare-and-set, runs the existing service unchanged in the tenant and as the requester stored in the row, and records
+  the outcome: known service errors keep their code, anything else is `internal_error` with a generic message. No automatic
+  retry (ingestion is not idempotent). Queues (`job_queues.py`) and `staging.py` are stdlib only; Celery lives in `worker/`.
 - Tests live in `tests/services/` and use fakes plus the `isolated_database` fixture.

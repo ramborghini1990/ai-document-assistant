@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.storage.clock import Clock, system_clock
-from app.storage.protocols import DeadlineRepository, DocumentRepository, ExtractionRepository, ReviewRepository
+from app.storage.protocols import (DeadlineRepository, DocumentRepository, ExtractionRepository, JobRepository,
+                                   ReviewRepository)
 from app.storage.sqlite_deadlines import SqliteDeadlineRepository
 from app.storage.sqlite_documents import SqliteDocumentRepository
 from app.storage.sqlite_extractions import SqliteExtractionRepository
+from app.storage.sqlite_jobs import SqliteJobRepository
 from app.storage.sqlite_reviews import SqliteReviewRepository
 
 
@@ -18,6 +20,7 @@ class Repositories:
     extractions: ExtractionRepository
     reviews: ReviewRepository
     deadlines: DeadlineRepository
+    jobs: JobRepository
 
 
 def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
@@ -28,4 +31,5 @@ def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
         extractions=SqliteExtractionRepository(clock),
         reviews=SqliteReviewRepository(clock),
         deadlines=SqliteDeadlineRepository(),
+        jobs=SqliteJobRepository(clock),
     )
