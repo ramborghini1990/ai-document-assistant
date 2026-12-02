@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Step 8.5 Completed (Architectural Hardening & Governance, Derived Dates, Chat Structured Context) 🟢
+- **Current Milestone:** Prep Step 5 completed (application service layer in `app/services/`, Streamlit UI cut-over); Phase 2 prep continues with the FastAPI adapter.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 514/514 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 630/630 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Prep Step 5: application service layer and Streamlit UI cut-over
+- New `app/services/`: `ingestion`, `routing`, `extraction`, `review`, `reports`, `deadlines`, `alerts`, `chat`, `dashboard`, `profile`, `catalog`, plus `context.py` (`ServiceContext`), `ports.py`, `adapters.py` (lazy model / Chroma / legacy SQLite wrappers), `bootstrap.py`, `errors.py`, `results.py` and local rules in `app/services/CLAUDE.md`. Importing the package loads neither `google.genai`, `chromadb` nor `streamlit`.
+- `app/ui/streamlit_app.py` rewritten to read widgets, call services and render. `st.session_state` keeps only the session's `document_ids`, user / conversation ids, widget choices and the last report. Documents, page text, extraction and review results and deadlines live in the repositories; `tests/test_ui_layering.py` forbids any other `app.*` import and the old state keys.
+- Review and audit: `review.save_review_grid` audits changed, added (`row_added`) and deleted (`row_deleted`) rows before saving and writes nothing for an unchanged grid; new rows must name a workspace document. EDITED values discarded by re-extraction or a route change are audited first (`reextracted`, `route_changed`); a blank `reviewer_id` (session `user_id` placeholder until SSO) refuses the request before any model call.
+- Behaviour changes: the company profile is loaded from the database at start; re-extracting one document keeps the edits of the others; the deadline register, KPIs and sync are tenant-scoped through `repos.deadlines`; a second upload with an existing name is skipped and reported, and a removed document is no longer re-indexed from the uploader.
+- Also changed: `app/extraction/extractor.py` resolves `generate_structured_json` through a lazy wrapper; `pyproject.toml` adds `app/services` to the mypy targets (`disallow_untyped_calls = false` there); `check_health.py` label; `docs/adr/0001-phase2-service-layer.md` (decisions, inventory, accepted debt); `tests/test_document_identity_ui.py` removed after its 5 scenarios were ported to `tests/services/`.
+- Suite: 630 passed (was 514); mypy strict clean on 49 source files. New tests in `tests/services/`, `tests/test_ui_layering.py`, `tests/test_ui_smoke.py`. Still global (no tenant): alert recipients and log, company profile, conversations, Chroma collections.
 
 ### 2026-12-02 — Prep Step 4: tenant-scoped storage repositories and ISO 14001 audit trail
 - New `app/storage/`: Protocols in `protocols.py` (`DocumentRepository` with persisted page text, `ExtractionRepository`, `ReviewRepository`, `DeadlineRepository`) and SQLite implementations (`sqlite_documents.py`, `sqlite_extractions.py`, `sqlite_reviews.py`, `sqlite_deadlines.py`) on scoped connections (`connection.py`). `build_sqlite_repositories()` in `factory.py` assembles them. The package imports only stdlib, `app.config` and `app.domain`; `app/storage` is a strict mypy target.

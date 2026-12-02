@@ -45,7 +45,7 @@ are identical to another upload, so two users can never share, overwrite or dele
 - Hand-added review rows: a row with no original behind it inherits the `source_document_id` of the session
   document it names, only when that name maps to exactly one upload id; otherwise it stays id-less (the name is
   never used to guess one).
-- Known layering debt (invariant review, WARN): the UI still generates the id (`uuid4`), loops over the
+- Known layering debt (invariant review, WARN; **resolved in Prep Step 5**): the UI still generates the id (`uuid4`), loops over the
   session's documents to call `remove_document_from_chromadb`, and calls the alerts store directly in
   `process_single_document`, `remove_single_document` and `_reset_vector_index_callback`. This follows the
   existing pre-service pattern and moves into `app/services/` (`ingest_document`, remove and reset use-cases)
@@ -56,8 +56,8 @@ are identical to another upload, so two users can never share, overwrite or dele
 
 ## Storage layer (Prep Step 4, 2026-12-02)
 Implements the `app/storage/` part of this ADR under the tenancy decision ADR-012 (`DECISIONS.md`; it lives
-there, not in `docs/adr/`). Nothing calls the repositories yet: the UI, the pipeline and the alerts CLI still use
-the legacy functions, and wiring them in belongs to the service-extraction step.
+there, not in `docs/adr/`). Since Prep Step 5 the services (and through them the UI) use the repositories; the
+pipeline module and the alerts CLI still use the legacy functions.
 
 - **Contents:** Protocols `DocumentRepository` (with persisted page text), `ExtractionRepository`,
   `ReviewRepository`, `DeadlineRepository` in `protocols.py`; SQLite implementations (`sqlite_*.py`) on scoped
@@ -106,11 +106,71 @@ the legacy functions, and wiring them in belongs to the service-extraction step.
 ## Findings F1–F16
 See the architecture review document (section 1) for the full table with file:line evidence.
 
+## Service layer (Prep Step 5, 2026-12-02)
+`app/services/` holds the use-cases; `app/ui/streamlit_app.py` now reads widgets, calls services and renders (a test
+scans its imports: only `app.ui`, `app.services`, `app.logging_config`). Decided with the user:
+
+- **Workspace scope:** a session owns a list of `document_id`s (`st.session_state.document_ids`). The repositories hold
+  the content; nothing is restored after a browser refresh because there is no stable user identity before SSO (Phase 2).
+- **Session state is now only:** user / conversation ids, `document_ids`, `processing_errors` (files that could not be
+  read), widget choices (`active_module`, `editor_version`, `export_fields`), `routing_overrides` and `routed_to`
+  (pipeline bookkeeping keyed by document id, handed to the service and returned in `ExtractionOutcome`), the last
+  `ReportBundle` and the last dispatch result. A test forbids the old keys (`extracted_data`, `reviewed_data`, ...).
+- **Context and ports:** every service takes a `ServiceContext` (repos, tenant, user, injectable clocks, `extract_fn`) and
+  reaches models and the vector index through ports (`ports.py`); `adapters.py` wraps today's Gemini / Chroma / loader
+  helpers and the legacy SQLite tables (users, conversations, company profile), `bootstrap.py` is the composition root.
+  `app/ai/providers/` (Phase 3) replaces the adapters without touching a service. Deviation from the first plan:
+  conversations, profile and recipients are plain adapter / store functions, not ports (they run on SQLite under
+  `isolated_database` in tests).
+- **Persistence model:** extraction results are stored per (document, schema) and are the *current* truth: a saved
+  review replaces them, `review_events` keep the history. `load_payload` rebuilds the aggregated
+  `{module: {schema: result}}` view the exporters and the chat use. There is no per-schema delete in the repository, so
+  evicting a document from a schema saves an empty result (ignored on read).
+- **Import isolation:** every SDK-backed import in `adapters.py` is lazy and the default extractor is injected
+  (`LegacyExtractor`, `ServiceContext.extract_fn` is required), so importing `app.services.*` loads neither
+  `google.genai`, `chromadb` nor `streamlit` (a subprocess test guards it). To get there `app/extraction/extractor.py`
+  resolves `generate_structured_json` through a module-level wrapper that imports `app.ai.gemini` on first call
+  (same name, so tests that patch it are unaffected). `app.extraction.extractor` is in the adapter-only import list.
+- **Extraction:** the manual path now uses `run_batch_extraction(max_workers=1)` instead of `extract_for_documents` (one
+  code path, injectable `extract_fn`). Every record is checked in the worker (`source_document_id` equals the upload id,
+  strict `Record.from_dict`); a record that fails the check fails its document with the message as its error, the id is
+  never stamped. A failing document replaces its previous result for that schema with the error (as `merge_result` did).
+  Every EDITED value that a replacement throws away (re-extraction, failed re-extraction, eviction after a route
+  change) is first appended to the audit trail with reason `reextracted` / `route_changed` (new value: the re-extracted
+  field of the record with the same `record_key`, else MISSING); a blank reviewer refuses the replacement.
+- **Review:** `save_review_grid` writes audit events first, then the result, only for documents that changed; an
+  unchanged grid writes nothing. A row added by hand must name one live workspace document (UI: `source_document` is a
+  selectbox) and gets that document's id; otherwise `ReviewRejected`. Added / deleted rows are audited field by field with
+  reason `row_added` / `row_deleted` (deleted: new value MISSING). `reviewer_id` is the session `user_id`, an anonymous
+  placeholder until SSO / RBAC (Phase 2); a blank reviewer refuses the save before any write.
+- **Behaviour changes (approved):** the company profile is loaded from the database at start (it was saved but never read
+  back); re-extracting one document keeps the manual edits of the others in the same schema; the deadline register, the
+  KPIs and the sync are tenant-scoped through `repos.deadlines`. Every deadline write goes through the repository
+  (rows written by the legacy writers have no tenant and are invisible to it).
+- **Still global (no tenant), wrapped unchanged:** alert recipients and the alert log, the dispatcher's read of the
+  deadlines, `company_profile`, users / conversations / messages, Chroma collections.
+- **Uploads:** the UI remembers which uploader files it has handled (`handled_uploads`, by file id), so a removed
+  document is no longer re-indexed from the still-filled uploader. One name = one document: a second file with a name
+  that is already in the workspace (also inside one batch) is not ingested and is reported under "File ignorati".
+  `AmbiguousDocumentNames` is caught where a service can raise it.
+- **Known debt (reviewer WARN/INFO, accepted):** the legacy pipeline and exporters are keyed by display name, so
+  services bridge name -> id (collisions are refused); `dashboard_kpis` does the day arithmetic that belongs in
+  `calculators.py`; `disallow_untyped_calls = false` for `app.services.*` until the exporters and `database` are typed;
+  grid rows are paired with stored records by position (`_rid`); the default module id `iso_14001` in the UI is
+  inherited; the chunker keeps a whitespace-only short page as a chunk.
+- **Not verified here:** a click-through with a real PDF needs the Gemini API (embeddings, extraction); the UI is covered by
+  `AppTest` flows on fake ports (`tests/test_ui_smoke.py`, `tests/services/test_service_ui_flow.py`).
+
 ## Service inventory
 | Service function | Replaces | Status |
 |---|---|---|
-| `ingest_document` | `streamlit_app.process_single_document` | todo |
-| `answer_question` | chat block in `streamlit_app.render_ui` | todo |
-| `dashboard_kpis` | KPI day counts in `streamlit_app.render_ui` | todo |
-| `build_platform_report` | `_build_platform_report`, `_build_platform_word` | todo |
-| `run_extraction` | manual extraction block + `render_platform_pipeline` | todo |
+| `ingestion.ingest_document` / `remove_document` / `reset_workspace` / `list_workspace` | `process_single_document`, `remove_single_document`, `_reset_vector_index_callback` | done |
+| `chat.answer_question` (+ `start_session`, `new_conversation`, `history`) | chat block in `render_ui` | done |
+| `dashboard.dashboard_kpis` | KPI day counts in `render_ui` | done |
+| `reports.build_platform_report` / `build_module_exports` | `_build_platform_report`, `_build_platform_word`, export block | done |
+| `extraction.run_manual_extraction` / `run_pipeline_extraction` / `load_payload` | manual extraction block, pipeline run | done |
+| `review.review_grid` / `save_review_grid` | review data-editor block | done |
+| `routing.plan_routes` / `reconcile_routes` / `list_route_options` | `_route_labels`, routing grid logic | done |
+| `deadlines.sync_deadlines` / `clear_registry` | `sync_deadlines_to_db` call sites, registry button | done |
+| `alerts.*` | Avvisi page (recipients, channels, dispatch) | done |
+| `profile.load_profile` / `save_profile`, `catalog.*` | profile page, registry imports | done |

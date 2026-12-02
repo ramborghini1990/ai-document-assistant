@@ -434,11 +434,14 @@ def test_review_output_round_trips_including_edited_and_manual_rows(fake_model):
 
 @pytest.mark.offline
 def test_indexed_documents_entry_shape_matches_the_ui_producer():
-    # streamlit_app.process_single_document builds exactly these four keys; guard the source, not a copy of it.
-    src = (Path(__file__).resolve().parent.parent / "app" / "ui" / "streamlit_app.py").read_text(encoding="utf-8")
-    block = src.split("st.session_state.indexed_documents[file.name] = {", 1)[1].split("}", 1)[0]
-    keys = {part.split(":", 1)[0].strip().strip('"') for part in block.split(",") if ":" in part}
-    assert keys == {"id", "chunks", "pages", "status"}
+    # services.ingestion.list_workspace is the producer of the workspace entries (it replaced the dict built by
+    # streamlit_app.process_single_document): it must build the typed model with exactly these fields.
+    src = (Path(__file__).resolve().parent.parent / "app" / "services" / "ingestion.py").read_text(encoding="utf-8")
+    call = next(n for n in ast.walk(ast.parse(src))
+                if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "DocumentRef")
+    assert {kw.arg for kw in call.keywords} == {"document_id", "name", "chunks", "pages", "status"}
+    assert set(DocumentRef(document_id="x", name="n", chunks=0, pages=(), status="Ready").to_dict()) \
+        == {"id", "chunks", "pages", "status"}
 
 
 # ----------------------------------------------------------------------------- layering

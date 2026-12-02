@@ -1,0 +1,76 @@
+"""Frozen result DTOs returned by the services."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Mapping, Tuple
+
+from app.storage.protocols import StoredDeadline
+
+Route = Tuple[str, str]          # (module_id, schema_name)
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    document_id: str
+    name: str
+    chunks: int
+    pages: int
+
+
+@dataclass(frozen=True)
+class ExtractionOutcome:
+    """`errors` maps a display name to the failure message; `changed_routes` are the schemas whose stored
+    results changed (the UI restarts their review grids); `routed_to` is the new document-id -> route map."""
+
+    n_tasks: int
+    total_records: int
+    errors: Mapping[str, str]
+    changed_routes: Tuple[Route, ...]
+    routed_to: Mapping[str, Route]
+
+
+@dataclass(frozen=True)
+class ReviewOutcome:
+    changed: bool
+    saved_documents: int
+    events: int
+
+
+@dataclass(frozen=True)
+class ReportBundle:
+    """Excel and Word of one snapshot: same records, same timestamp."""
+
+    xlsx: bytes
+    docx: bytes
+    docx_prefix: str
+    generated_at: datetime
+
+
+@dataclass(frozen=True)
+class ModuleExports:
+    xlsx: bytes
+    docx: bytes
+    prefix: str
+
+
+@dataclass(frozen=True)
+class DashboardKpis:
+    active: int
+    overdue: int
+    due_soon: int
+    deadlines: Tuple[StoredDeadline, ...]
+
+
+@dataclass(frozen=True)
+class ChannelStatus:
+    name: str
+    configured: bool
+    missing_settings: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    stats: Mapping[str, int]
+    errors: Tuple[str, ...]
+    dry_run: bool

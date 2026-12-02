@@ -1,6 +1,11 @@
+"""Streamlit presentation layer (ADR 0001, Prep Step 5).
+
+Reads widgets, calls `app.services.*`, renders the result. Documents, page text, extraction and review results and
+deadlines live in the repositories behind the services; `st.session_state` keeps only what belongs to this browser
+session: the ids of its documents, the user / conversation ids, widget choices and the last generated report.
+"""
 import html
 import sys
-import uuid
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -9,291 +14,142 @@ if str(ROOT_DIR) not in sys.path:
 
 import streamlit as st
 import pandas as pd
-from datetime import datetime
-from typing import Dict, Any, List, Tuple
-from pathlib import Path
+from typing import List
 from PIL import Image
 
 FAVICON_PATH = Path(__file__).resolve().parent / "assets" / "favicon.png"
 from app.ui.theme import (
     inject_custom_css,
     MetricCard,
-    render_kpi_row,
     render_metric_cards,
     render_stat_chips,
     render_brand_header,
     render_page_header,
-    render_sidebar_stats,
     section_title,
     sidebar_label,
     danger_zone_marker,
-    layout_split_marker,
     loader,
     batch_message,
     progress_percent,
     show_pipeline_stage,
 )
-from app.alerts.store import (
-    ensure_alert_tables,
-    upsert_deadline,
-    get_active_deadlines,
-    add_recipient,
-    get_active_recipients,
-    deactivate_deadlines_for_document,
-    deactivate_all_deadlines,
-    deactivate_recipient_by_id,
-    deactivate_recipient,
-    deactivate_all_recipients,
-)
-from app.alerts.scanner import scan_deadlines
-from app.extraction.pipeline import (
-    apply_results, build_routing_plan, collect_errors, collect_payload, evict_document,
-    merge_result, pending_tasks, run_batch_extraction, sync_deadlines_to_db,
-)
-from app.alerts.deadlines import extract_deadlines_from_records
-from app.alerts.dispatcher import check_dispatch_readiness, dispatch_alerts
-from app.alerts.notifiers import SmtpEmailNotifier, TwilioSmsNotifier
-from app.reporting.platform_excel_exporter import create_platform_excel_report
+from app.services import alerts, chat
+from app.services.bootstrap import build_default_context, ensure_schema
+from app.services.catalog import modules as list_modules, reload_schemas
+from app.services.context import ServiceContext
+from app.services.dashboard import dashboard_kpis
+from app.services.deadlines import clear_registry, sync_deadlines
+from app.services.errors import (AmbiguousDocumentNames, DispatchBlocked, ExtractionFailed, InvalidRecipient,
+                                 NoDocuments, NotFound, ReviewRejected)
+from app.services.extraction import load_payload, run_manual_extraction, run_pipeline_extraction
+from app.services.ingestion import ingest_document, list_workspace, remove_document, reset_workspace
+from app.services.profile import load_profile, save_profile
+from app.services.reports import build_module_exports, build_platform_report
+from app.services.review import review_grid, save_review_grid
+from app.services.routing import list_route_options, plan_routes, reconcile_routes
 
-from app.ai.gemini import generate_answer
-from app.ai.prompts import build_rag_prompt, build_chat_structured_context
-from app.rag.loader import load_document_content
-from app.rag.chunker import split_text_into_chunks
-from app.rag.embeddings import get_batch_embeddings
-from app.rag.vectorstore import (
-    store_chunks_in_chromadb,
-    remove_document_from_chromadb,
-)
-from app.rag.retriever import retrieve_relevant_chunks
+EXCLUDE_LABEL = "— Escludi dall'analisi —"
+ALL_DOCUMENTS = "ALL ACTIVE DOCUMENTS"
 
-from app.extraction.registry import list_modules, get_module, reload_registry
-from app.extraction.extractor import extract_for_documents
-from app.extraction.review import records_to_dataframe, dataframe_to_records
 
-from app.reporting.excel_exporter import create_styled_excel_report, COLUMN_LABELS
-from app.reporting.word_exporter import create_styled_word_report
-from app.config import RAG_TOP_K
-from app.database.database import (
-    init_db,
-    create_user,
-    create_conversation,
-    create_document,
-    save_message,
-    get_conversation_history,
-    get_company_profile,
-    update_company_profile,
-)
+@st.cache_resource
+def _base_context() -> ServiceContext:
+    return build_default_context()
+
+
+def _ctx() -> ServiceContext:
+    return _base_context().for_user(st.session_state.user_id)
 
 
 def initialize_session():
     """Inizializzazione della sessione (idempotente)."""
-    init_db()
-    ensure_alert_tables()
+    ensure_schema()
+    base = _base_context()
 
     if "user_id" not in st.session_state:
-        st.session_state.user_id = create_user()
-
+        st.session_state.user_id, st.session_state.conversation_id = chat.start_session(base)
     if "conversation_id" not in st.session_state:
-        st.session_state.conversation_id = create_conversation(st.session_state.user_id)
-
-    if "indexed_documents" not in st.session_state:
-        st.session_state.indexed_documents = {}
-
-    if "processing_errors" not in st.session_state:
-        st.session_state.processing_errors = {}
+        st.session_state.conversation_id = chat.new_conversation(_ctx())
 
     all_mods = list_modules()
+    st.session_state.setdefault("document_ids", [])          # upload ids of this session's documents
+    st.session_state.setdefault("processing_errors", {})     # display name -> message (files that could not be read)
+    st.session_state.setdefault("handled_uploads", {})       # uploader file id -> name (indexed or deliberately skipped)
+    st.session_state.setdefault("skipped_uploads", {})       # display name -> why the new file was ignored
     st.session_state.setdefault("active_module", all_mods[0].module_id if all_mods else "iso_14001")
-    st.session_state.setdefault("extracted_data", {})
-    st.session_state.setdefault("reviewed_data", {})
-    st.session_state.setdefault("editor_version", {})
-    st.session_state.setdefault("export_fields", {})
-    st.session_state.setdefault("routing_plan", {})       # doc -> RouteDecision (automatic)
-    st.session_state.setdefault("routing_overrides", {})  # doc -> (mid, schema) | None (user choice)
-    st.session_state.setdefault("routed_to", {})          # doc -> route actually extracted
-    st.session_state.setdefault("platform_xlsx", None)    # (bytes, datetime)
-    st.session_state.setdefault("platform_docx", None)    # (bytes, filename prefix) - same snapshot as platform_xlsx
+    st.session_state.setdefault("editor_version", {})        # (module, schema) -> int: restarts the review grid
+    st.session_state.setdefault("export_fields", {})         # module -> schema -> chosen report fields
+    st.session_state.setdefault("routing_overrides", {})     # document id -> route or None (user choice)
+    st.session_state.setdefault("routed_to", {})             # document id -> route of the last pipeline run
+    st.session_state.setdefault("platform_report", None)     # last ReportBundle (Excel + Word, one snapshot)
     st.session_state.setdefault("last_dispatch_result", None)
     st.session_state.setdefault("last_dispatch_errors", [])
 
-    if "company_profile" not in st.session_state:
-        st.session_state.company_profile = {
-            "company_name": "",
-            "vat_number": "",
-            "address": "",
-            "rsga_name": "",
-            "technical_director": ""
-        }
+
+def _forget_session_artifacts(document_ids: List[str]) -> None:
+    ss = st.session_state
+    for key in ("routing_overrides", "routed_to"):
+        for document_id in document_ids:
+            ss[key].pop(document_id, None)
+    ss.platform_report = None
+
+
+def _bump_editor_versions(routes) -> None:
+    for route in routes:
+        st.session_state.editor_version[route] = st.session_state.editor_version.get(route, 0) + 1
 
 
 def reset_conversation():
-    st.session_state.conversation_id = create_conversation(st.session_state.user_id)
-
-
-def _doc_ids(docs: Dict[str, Any]) -> Dict[str, str]:
-    """display name -> upload id for the session's documents (names are unique inside one session)."""
-    return {name: meta["id"] for name, meta in docs.items()}
+    st.session_state.conversation_id = chat.new_conversation(_ctx())
 
 
 def _reset_vector_index_callback():
     # the index is shared with other sessions: remove only this session's uploads, by id, never the whole collection
-    for meta in st.session_state.indexed_documents.values():
-        remove_document_from_chromadb(document_id=meta["id"])
-    st.session_state.indexed_documents.clear()
+    ss = st.session_state
+    ids = list(ss.document_ids)
+    reset_workspace(_ctx(), ids)
+    ss.document_ids = []
+    _forget_session_artifacts(ids)
     reset_conversation()
-    st.session_state.extracted_data.clear()
-    st.session_state.reviewed_data.clear()
-    st.session_state.confirm_reset_index = False
-    st.session_state.flash_msg = "Indice vettoriale azzerato con successo!"
+    ss.confirm_reset_index = False
+    ss.flash_msg = "Indice vettoriale azzerato con successo!"
 
 
-def remove_single_document(doc_name: str) -> None:
-    """Rimuove in modo pulito e sicuro un documento da ChromaDB, stato sessione, scadenze ed estrazioni."""
+def render_platform_pipeline(ctx: ServiceContext, docs, preferred_module: str) -> None:
     ss = st.session_state
-    meta = ss.indexed_documents.pop(doc_name, None)
-    if meta:  # chunks and deadlines are removed by upload id only: a same-named file of another user stays intact
-        remove_document_from_chromadb(document_id=meta["id"])
-        deactivate_deadlines_for_document(doc_name, document_id=meta["id"])
-    ss.processing_errors.pop(doc_name, None)
-    evict_document(ss.extracted_data, ss.reviewed_data, ss.editor_version, doc_name)
-    for k in ("routing_plan", "routing_overrides", "routed_to"):
-        if k in ss and isinstance(ss[k], dict):
-            ss[k].pop(doc_name, None)
-    ss.platform_xlsx = None
-    ss.platform_docx = None
-
-
-def process_single_document(file, on_step=None) -> int:
-    """Indexes one uploaded file. `on_step(fraction, label)` (optional) reports real progress through the stages."""
-    step = on_step or (lambda fraction, label: None)
-    step(0.05, "lettura del documento")
-    pages = load_document_content(file, file.name)
-    if not pages:
-        raise ValueError("Nessun testo leggibile estratto dal documento.")
-    step(0.2, "suddivisione in segmenti")
-
-    for p in pages:
-        p["document_name"] = file.name
-
-    document_id = str(uuid.uuid4())  # identity of this upload; the file name is a display name only
-    chunks = split_text_into_chunks(pages, file.name, document_id=document_id)
-    if not chunks:
-        raise ValueError("Il documento non ha prodotto chunk validi.")
-
-    chunk_texts = [c["text"] for c in chunks]
-    step(0.35, f"{len(chunks)} segmenti - indicizzazione vettoriale in corso")
-    embeddings = get_batch_embeddings(chunk_texts)
-
-    step(0.85, f"{len(chunks)} segmenti - salvataggio nell'indice")
-    store_chunks_in_chromadb(chunks, embeddings, collection_name="document_chunks")
-    doc_id = create_document(st.session_state.user_id, file.name, document_id=document_id)
-
-    st.session_state.indexed_documents[file.name] = {
-        "id": doc_id,
-        "chunks": len(chunks),
-        "pages": pages,
-        "status": "Ready"
-    }
-
-    if file.name in st.session_state.processing_errors:
-        del st.session_state.processing_errors[file.name]
-
-    return len(chunks)
-
-
-def build_export_payload(mid: str) -> Dict[str, Any]:
-    out = {}
-    mod_data = st.session_state.extracted_data.get(mid, {})
-    for s_name, res in mod_data.items():
-        reviewed = st.session_state.reviewed_data.get(mid, {}).get(s_name)
-        recs = reviewed if reviewed is not None else res.get("records", [])
-        out[s_name] = {**res, "records": recs, "total_records": len(recs)}
-    return out
-
-
-EXCLUDE_LABEL = "— Escludi dall'analisi —"
-
-
-def _route_labels() -> Dict[Any, str]:
-    out = {}
-    for m in list_modules():
-        short = m.label.split("—")[0].strip()
-        for sname, s in m.schemas.items():
-            out[(m.module_id, sname)] = f"{short} › {s.label} ({sname})"
-    return out
-
-
-def _build_platform_report(labels: Dict[Any, str], effective: Dict[str, Any]) -> None:
-    ss = st.session_state
-    ss.platform_xlsx = (
-        create_platform_excel_report(
-            documents=[{"filename": n} for n in ss.indexed_documents],
-            extracted_data_all_modules=collect_payload(ss.extracted_data, ss.reviewed_data),
-            company_profile=ss.company_profile,
-            routing={d: labels[r] for d, r in effective.items() if r in labels},
-            errors=collect_errors(ss.extracted_data),
-        ),
-        datetime.now(),
-    )
-
-
-def _build_platform_word(preferred_module: str) -> Tuple[bytes, str]:
-    """Word audit report for the module that actually holds records (the preferred one first); returns (bytes, prefix)."""
-    ss = st.session_state
-    target_mid = preferred_module
-    if not any(v.get("records") for v in build_export_payload(target_mid).values()):
-        for cand_mid in ss.extracted_data:
-            if any(v.get("records") for v in build_export_payload(cand_mid).values()):
-                target_mid = cand_mid
-                break
-    prefix = get_module(target_mid).report.get("filename_prefix", "REPORT")
-    data = create_styled_word_report(
-        extracted_data_by_schema=build_export_payload(target_mid),
-        source_documents=list(ss.indexed_documents),
-        company_profile=ss.company_profile,
-        selected_fields_by_schema=ss.export_fields.get(target_mid, {}),
-        module_id=target_mid,
-    )
-    return data, prefix
-
-
-def render_platform_pipeline(preferred_module: str) -> None:
-    ss = st.session_state
-    docs = ss.indexed_documents
-    labels = _route_labels()
-    by_label = {v: k for k, v in labels.items()}
+    options = list_route_options()
+    labels = {o.route: o.label for o in options}
+    by_label = {o.label: o.route for o in options}
+    ids = [d.document_id for d in docs]
 
     with st.expander(":material/auto_mode: Analisi Automatica Piattaforma (Routing & Fascicolo)", expanded=True):
         st.caption("I documenti vengono assegnati in modo deterministico al modulo/schema più adatto "
                    "(regole in schemas/*.json). È possibile correggere l'instradamento prima dell'avvio.")
 
-        new_docs = {n: m["pages"] for n, m in docs.items() if n not in ss.routing_plan}
-        if new_docs:
-            ss.routing_plan.update(build_routing_plan(new_docs, preferred_module))
-
+        try:
+            plan = plan_routes(docs, preferred_module)
+        except AmbiguousDocumentNames as exc:
+            st.error(f"{exc}. Rimuovi o rinomina i documenti duplicati per usare il routing automatico.")
+            return
         rows = []
-        for name in docs:
-            dec = ss.routing_plan[name]
-            route = ss.routing_overrides.get(name, dec.route)
-            rows.append({"Documento": name, "Instradamento": labels.get(route, EXCLUDE_LABEL),
+        for d in docs:
+            dec = plan[d.document_id]
+            route = ss.routing_overrides.get(d.document_id, dec.route)
+            rows.append({"Documento": d.name, "Instradamento": labels.get(route, EXCLUDE_LABEL),
                          "Score": round(dec.score, 1), "Esito": dec.reason})
 
         edited = st.data_editor(
             pd.DataFrame(rows), hide_index=True, use_container_width=True,
-            key=f"routing_editor_{abs(hash(tuple(docs)))}",
+            key=f"routing_editor_{abs(hash(tuple(ids)))}",
             column_config={"Instradamento": st.column_config.SelectboxColumn(
                 options=[EXCLUDE_LABEL] + list(by_label), required=True)},
             disabled=["Documento", "Score", "Esito"],
         )
 
-        effective: Dict[str, Any] = {}
-        for _, row in edited.iterrows():
-            name, route = row["Documento"], by_label.get(row["Instradamento"])
-            effective[name] = route
-            if route != ss.routing_plan[name].route:
-                ss.routing_overrides[name] = route
-            else:
-                ss.routing_overrides.pop(name, None)
+        choices = reconcile_routes(plan, {d.document_id: by_label.get(row["Instradamento"])
+                                          for d, (_, row) in zip(docs, edited.iterrows())})
+        ss.routing_overrides = dict(choices.overrides)
+        effective = choices.effective
 
         c_run, c_rebuild = st.columns(2)
         run = c_run.button(
@@ -315,71 +171,62 @@ def render_platform_pipeline(preferred_module: str) -> None:
         if run or rebuild:
             stage_bar, stage_caption = st.empty(), st.empty()
             show_pipeline_stage(stage_bar, stage_caption, 0)                      # 20% - read & validate workspace
-            failures = {}
             if run:
-                for doc, route in effective.items():
-                    old = ss.routed_to.get(doc)
-                    if old and old != route:
-                        evict_document(ss.extracted_data, ss.reviewed_data, ss.editor_version, doc, only_route=old)
-                        ss.routed_to.pop(doc, None)
+                show_pipeline_stage(stage_bar, stage_caption, 1, percent=20)      # 20 -> 40% while extracting
+                with st.status("Estrazione in corso…", expanded=True) as status:
+                    def on_task(done, total, doc, sname, err):
+                        pct = progress_percent(done, total, 20, 40)
+                        show_pipeline_stage(stage_bar, stage_caption, 1, percent=pct,
+                                            detail=f"documento {done} di {total}")
+                        st.write(f"{'✗' if err else '✓'} **{doc}** → `{sname}`" + (f" — {err}" if err else ""))
 
-                tasks = pending_tasks(effective, ss.extracted_data)
-                pages_by_doc = {n: m["pages"] for n, m in docs.items()}
-                if tasks:
-                    show_pipeline_stage(stage_bar, stage_caption, 1, percent=20)  # 20 -> 40% while extracting
-                    with st.status(f"Estrazione in corso: {len(tasks)} operazioni…", expanded=True) as status:
-                        def on_progress(done, total, doc, sname, err):
-                            pct = progress_percent(done, total, 20, 40)
-                            show_pipeline_stage(stage_bar, stage_caption, 1, percent=pct,
-                                                detail=f"documento {done} di {total}")
-                            st.write(f"{'✗' if err else '✓'} **{doc}** → `{sname}`" + (f" — {err}" if err else ""))
-                            if err:
-                                failures[doc] = err
-
-                        results = run_batch_extraction(tasks, pages_by_doc, max_workers=3, on_progress=on_progress,
-                                                       doc_ids=_doc_ids(docs))
-                        apply_results(ss.extracted_data, ss.reviewed_data, ss.editor_version, ss.routed_to, results)
-                        status.update(label=f"Estrazione completata ({len(tasks) - len(failures)}/{len(tasks)} OK)",
-                                      state="complete" if not failures else "error", expanded=bool(failures))
-                else:
-                    st.info("Nessun documento nuovo da analizzare.")
+                    try:
+                        outcome = run_pipeline_extraction(ctx, ids, effective, ss.routed_to, on_task=on_task)
+                    except (AmbiguousDocumentNames, ExtractionFailed, ReviewRejected) as exc:
+                        status.update(label="Analisi non eseguita", state="error", expanded=True)
+                        st.error(str(exc))
+                        return
+                    ss.routed_to = dict(outcome.routed_to)
+                    _bump_editor_versions(outcome.changed_routes)
+                    if outcome.n_tasks:
+                        status.update(label=f"Estrazione completata ({outcome.n_tasks - len(outcome.errors)}/"
+                                            f"{outcome.n_tasks} OK)",
+                                      state="complete" if not outcome.errors else "error",
+                                      expanded=bool(outcome.errors))
+                    else:
+                        status.update(label="Nessun documento nuovo da analizzare.", state="complete", expanded=False)
 
             show_pipeline_stage(stage_bar, stage_caption, 1)                      # 40% - checks & deadline sync
-            n_dl = sync_deadlines_to_db(collect_payload(ss.extracted_data, ss.reviewed_data), docs.keys(),
-                                        active_doc_ids=_doc_ids(docs).values())
+            n_dl = sync_deadlines(ctx, ids)
             show_pipeline_stage(stage_bar, stage_caption, 2)                      # 70% - Excel + trend charts
-            _build_platform_report(labels, effective)
+            ss.platform_report = build_platform_report(ctx, ids, effective, preferred_module, ss.export_fields)
             show_pipeline_stage(stage_bar, stage_caption, 3)                      # 90% - Word report
-            ss.platform_docx = _build_platform_word(preferred_module)
             show_pipeline_stage(stage_bar, stage_caption, 4)                      # 100% - done
             if run:
                 st.success(f"Fascicolo pronto · {n_dl} scadenze sincronizzate per il monitoraggio.")
 
-        if ss.platform_xlsx:
-            data, ts = ss.platform_xlsx
-            if ss.platform_docx is None:                                          # snapshot missing (older session)
-                ss.platform_docx = _build_platform_word(preferred_module)
-            word_bytes, prefix = ss.platform_docx
+        report = ss.platform_report
+        if report:
+            ts = report.generated_at
             c_dl_xlsx, c_dl_docx = st.columns(2)
             with c_dl_xlsx:
                 st.download_button(
                     label=f"Scarica Fascicolo Gestionale Completo (.xlsx) — {ts:%H:%M:%S}",
                     icon=":material/download:",
-                    data=data,
+                    data=report.xlsx,
                     file_name=f"Report_Gestionale_Completo_{ts:%Y%m%d_%H%M}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True,
                 )
             with c_dl_docx:
                 st.download_button(
-                    label=f"Scarica Report Word ({prefix}) — {ts:%H:%M:%S}",
+                    label=f"Scarica Report Word ({report.docx_prefix}) — {ts:%H:%M:%S}",
                     icon=":material/description:",
-                    data=word_bytes,
-                    file_name=f"Verbale_{prefix}_{ts:%Y%m%d_%H%M}.docx",
+                    data=report.docx,
+                    file_name=f"Verbale_{report.docx_prefix}_{ts:%Y%m%d_%H%M}.docx",
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     use_container_width=True,
                 )
-
 
 
 def render_ui():
@@ -408,10 +255,15 @@ def render_ui():
         st.toast(flash)
 
     ss = st.session_state
+    ctx = _ctx()
     modules = {m.module_id: m for m in list_modules()}
     if not modules:
         st.error("Nessun modulo operativo disponibile. Verificare schemas/*.json.")
         return
+
+    docs = list_workspace(ctx, ss.document_ids)                 # the repository is the source of truth
+    ss.document_ids = [d.document_id for d in docs]
+    profile = load_profile()
 
     with st.sidebar:
         render_brand_header()
@@ -441,16 +293,16 @@ def render_ui():
             help="Determina gli schemi di estrazione e i report ufficiali.",
         )
         current_module = modules[selected_mod_id]
-        company_name = (ss.company_profile.get("company_name") or "").strip()
+        company_name = (profile.get("company_name") or "").strip()
         st.markdown(
             f"<div class='tenant-mini'><span class='tenant-badge{'' if company_name else ' is-empty'}'></span>"
             f"<div><b>{html.escape(company_name or 'Azienda non configurata')}</b>"
-            f"<small>{len(ss.indexed_documents)} documenti attivi</small></div></div>",
+            f"<small>{len(docs)} documenti attivi</small></div></div>",
             unsafe_allow_html=True,
         )
         with st.expander("Strumenti amministrativi", expanded=False):
             if st.button("Ricarica schemi", icon=":material/refresh:", use_container_width=True):
-                reload_registry()
+                reload_schemas()
                 st.success("Schemi aggiornati.")
                 st.rerun()
             if st.button("Nuova conversazione", icon=":material/chat:", use_container_width=True):
@@ -512,22 +364,37 @@ def render_ui():
             key="workspace_file_uploader",
         )
         if uploaded_files:
-            todo = [f for f in uploaded_files if f.name not in ss.indexed_documents and f.name not in ss.processing_errors]
+            known = {d.name for d in docs}
+            todo = []
+            for f in uploaded_files:
+                upload_key = str(getattr(f, "file_id", None) or f"{f.name}:{f.size}")
+                if upload_key in ss.handled_uploads:
+                    continue
+                if f.name in known:           # one name = one document: a second file with that name is not ingested
+                    ss.handled_uploads[upload_key] = f.name
+                    ss.skipped_uploads[f.name] = ("Esiste già un documento con lo stesso nome nell'area di lavoro: "
+                                                  "il nuovo file è stato ignorato. Rinominalo per caricarlo come "
+                                                  "documento separato.")
+                elif f.name not in ss.processing_errors:
+                    known.add(f.name)
+                    todo.append((upload_key, f))
             if todo:
                 with st.status(f"Indicizzazione di {len(todo)} documenti…", expanded=True) as status:
                     total = len(todo)
                     bar = st.progress(0.0, text=batch_message("Elaborazione", 1, total, 0, "avvio dell'indicizzazione…"))
-                    for idx, f in enumerate(todo):
+                    for idx, (upload_key, f) in enumerate(todo):
                         def on_step(fraction, label, idx=idx, f=f):
                             pct = progress_percent(idx + fraction, total)
                             bar.progress(pct / 100, text=batch_message("Elaborazione", idx + 1, total, pct, f"{f.name}: {label}"))
 
                         try:
-                            count = process_single_document(f, on_step=on_step)
+                            result = ingest_document(ctx, f, f.name, on_step=on_step)
+                            ss.document_ids.append(result.document_id)
+                            ss.handled_uploads[upload_key] = f.name
                             pct = progress_percent(idx + 1, total)
                             bar.progress(pct / 100, text=batch_message(
-                                "Elaborazione", idx + 1, total, pct, f"{f.name}: {count} segmenti indicizzati"))
-                            st.write(f"✓ {f.name} — {count} segmenti indicizzati")
+                                "Elaborazione", idx + 1, total, pct, f"{f.name}: {result.chunks} segmenti indicizzati"))
+                            st.write(f"✓ {f.name} — {result.chunks} segmenti indicizzati")
                         except Exception as exc:
                             ss.processing_errors[f.name] = str(exc)
                             pct = progress_percent(idx + 1, total)
@@ -535,9 +402,16 @@ def render_ui():
                                 "Elaborazione", idx + 1, total, pct, f"{f.name}: lettura non riuscita"))
                             st.write(f"✕ {f.name} — {exc}")
                     status.update(label="Indicizzazione completata", state="complete", expanded=False)
+                docs = list_workspace(ctx, ss.document_ids)
 
-        docs = ss.indexed_documents
-        n_ready = sum(1 for d in docs.values() if d.get("status") == "Ready")
+        if ss.skipped_uploads:
+            with st.expander("File ignorati (nome già presente)", expanded=True):
+                for name, reason in ss.skipped_uploads.items():
+                    st.warning(f"{name}: {reason}")
+                if st.button("Nascondi avvisi", icon=":material/clear_all:", key="btn_clear_skipped"):
+                    ss.skipped_uploads.clear()
+                    st.rerun()
+        n_ready = sum(1 for d in docs if d.status == "Ready")
         n_errors = len(ss.processing_errors)
         render_metric_cards([
             MetricCard("Documenti attivi", len(docs), tone="green", icon="docs",
@@ -549,42 +423,51 @@ def render_ui():
                        note="Da verificare" if n_errors else "Nessun errore"),
         ])
         if docs:
+            names = {d.document_id: d.name for d in docs}
             st.markdown("#### Documenti nell'area di lavoro")
-            rows = [{"Documento": n, "Pagine": len(m.get("pages", [])), "Segmenti": m.get("chunks", 0), "Stato": m.get("status", "Ready")} for n, m in docs.items()]
+            rows = [{"Documento": d.name, "Pagine": len(d.pages), "Segmenti": d.chunks, "Stato": d.status} for d in docs]
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
             c_del_doc, c_del_btn, c_del_all = st.columns([2.5, 1, 1], gap="small")
             with c_del_doc:
                 target_to_remove = st.selectbox(
                     "Seleziona documento da rimuovere",
-                    options=list(docs.keys()),
+                    options=list(names),
+                    format_func=lambda i: names[i],
                     key="sel_remove_doc",
                     label_visibility="collapsed",
                 )
             with c_del_btn:
                 if st.button("Elimina documento", icon=":material/delete:", use_container_width=True, key="btn_delete_doc"):
                     if target_to_remove:
-                        remove_single_document(target_to_remove)
-                        st.toast(f"Documento '{target_to_remove}' rimosso dall'area di lavoro.")
+                        try:
+                            remove_document(ctx, target_to_remove)
+                        except NotFound:
+                            pass
+                        ss.document_ids = [i for i in ss.document_ids if i != target_to_remove]
+                        ss.processing_errors.pop(names[target_to_remove], None)
+                        _forget_session_artifacts([target_to_remove])
+                        st.toast(f"Documento '{names[target_to_remove]}' rimosso dall'area di lavoro.")
                         st.rerun()
             with c_del_all:
                 if st.button("Svuota tutto", icon=":material/delete_sweep:", use_container_width=True, key="btn_delete_all"):
-                    for d in list(docs.keys()):
-                        remove_single_document(d)
+                    removed_ids = list(names)
+                    reset_workspace(ctx, removed_ids)
+                    ss.document_ids = []
+                    _forget_session_artifacts(removed_ids)
                     reset_conversation()
-                    ss.extracted_data.clear()
-                    ss.reviewed_data.clear()
                     st.toast("Tutti i documenti sono stati rimossi.")
                     st.rerun()
 
             with st.expander("🔍 Anteprima testo estratto (Opzionale)", expanded=False):
-                preview_name = st.selectbox("Seleziona documento da visualizzare", options=list(docs), key="hub_preview_doc")
-                pages = docs[preview_name].get("pages", [])
+                preview_id = st.selectbox("Seleziona documento da visualizzare", options=list(names),
+                                          format_func=lambda i: names[i], key="hub_preview_doc")
+                pages = next(d.pages for d in docs if d.document_id == preview_id)
                 if pages:
                     page_opts = list(range(len(pages)))
                     selected_page = st.selectbox("Pagina", page_opts, format_func=lambda n: f"Pagina {n + 1}", key="hub_preview_page")
                     with st.container(border=True):
-                        st.caption(f"{preview_name} · pagina {selected_page + 1}")
+                        st.caption(f"{names[preview_id]} · pagina {selected_page + 1}")
                         st.text((pages[selected_page].get("text") or "Testo non disponibile")[:12000])
             if ss.processing_errors:
                 with st.expander("Documenti con errori", expanded=True):
@@ -594,7 +477,7 @@ def render_ui():
                         ss.processing_errors.clear()
                         st.rerun()
             st.divider()
-            render_platform_pipeline(current_module.module_id)
+            render_platform_pipeline(ctx, docs, current_module.module_id)
         else:
             if ss.processing_errors:
                 with st.expander("Documenti con errori", expanded=True):
@@ -608,7 +491,7 @@ def render_ui():
     # PAGE 2 — tenant profile
     elif "Profilo Anagrafico" in page:
         section_title("Profilo Anagrafico & Utente", "Metadati riutilizzati nelle intestazioni e nelle firme dei report ufficiali.")
-        prof = ss.company_profile
+        prof = profile
         with st.container(border=True):
             st.markdown("#### Anagrafica Aziendale")
             c1, c2 = st.columns(2, gap="large")
@@ -623,8 +506,7 @@ def render_ui():
             c_dir = st.text_input("Direzione tecnica / firmatario", value=prof.get("technical_director", ""), key="tenant_director")
             st.caption("I campi disponibili riflettono lo schema del profilo aziendale attualmente supportato dal database.")
         if st.button("Salva profilo aziendale", icon=":material/save:", type="primary", use_container_width=True):
-            update_company_profile(c_name.strip(), c_vat.strip(), c_addr.strip(), c_rsga.strip(), c_dir.strip())
-            ss.company_profile = {"company_name": c_name.strip(), "vat_number": c_vat.strip(), "address": c_addr.strip(), "rsga_name": c_rsga.strip(), "technical_director": c_dir.strip()}
+            save_profile(c_name, c_vat, c_addr, c_rsga, c_dir)
             st.success("Profilo aziendale salvato.")
             st.rerun()
         st.markdown("#### Anteprima intestazione")
@@ -636,7 +518,7 @@ def render_ui():
     # PAGE 3 — full-page RAG chat. Top-K remains config-driven.
     elif "Chat Documentale" in page:
         section_title("Chat Documentale", "Interroga il contenuto dei documenti attivi. Le risposte si basano sui passaggi recuperati e sui metadati strutturati.")
-        history = get_conversation_history(ss.conversation_id)
+        history = chat.history(ss.conversation_id)
         with st.container(height=500, border=True):
             if not history:
                 st.info("La conversazione è vuota. Inserisci una domanda sui documenti indicizzati.")
@@ -645,18 +527,15 @@ def render_ui():
                     st.markdown(msg["content"])
         query = st.chat_input("Scrivi una domanda sui documenti attivi…")
         if query:
-            if not ss.indexed_documents:
+            if not docs:
                 st.warning("Prima carica almeno un documento nella pagina Area Documentale & Pipeline.")
             else:
                 with loader("Ricerca nei documenti", "Recupero semantico e generazione della risposta…", "orbit"):
                     try:
-                        payload = collect_payload(ss.get("extracted_data", {}), ss.get("reviewed_data", {}))
-                        chat_ctx = build_chat_structured_context(payload, ss.indexed_documents)
-                        chunks = retrieve_relevant_chunks(query=query, collection_name="document_chunks", top_k=RAG_TOP_K, document_ids=list(_doc_ids(ss.indexed_documents).values()))
-                        answer = generate_answer(build_rag_prompt(query, chunks, structured_context=chat_ctx.text, domain_guidelines=chat_ctx.guidelines))
-                        save_message(ss.conversation_id, "user", query)
-                        save_message(ss.conversation_id, "assistant", answer)
+                        chat.answer_question(ctx, ss.conversation_id, query, ss.document_ids)
                         st.rerun()
+                    except NoDocuments as exc:
+                        st.warning(str(exc))
                     except Exception as exc:
                         st.error(f"Impossibile completare la ricerca: {exc}")
 
@@ -669,7 +548,7 @@ def render_ui():
             st.warning("Nessuno schema disponibile per il modulo selezionato.")
             return
         default_schema_idx = 0
-        mod_extracted = ss.extracted_data.get(mid, {})
+        mod_extracted = load_payload(ctx, ss.document_ids).get(mid, {})
         for idx, s in enumerate(schemas):
             if mod_extracted.get(s, {}).get("records"):
                 default_schema_idx = idx
@@ -682,17 +561,16 @@ def render_ui():
             key=f"schema_select_{mid}",
         )
         schema = current_module.schemas[schema_name]
-        if not ss.indexed_documents:
+        if not docs:
             st.info("Carica prima i documenti dalla pagina Area Documentale & Pipeline.")
         else:
-            doc_options = ["ALL ACTIVE DOCUMENTS"] + list(ss.indexed_documents)
-            target = st.selectbox("Documenti sorgente", doc_options, key=f"doc_target_{mid}")
+            names = {d.document_id: d.name for d in docs}
+            target = st.selectbox("Documenti sorgente", [ALL_DOCUMENTS] + list(names),
+                                  format_func=lambda i: i if i == ALL_DOCUMENTS else names[i], key=f"doc_target_{mid}")
             if st.button("Avvia estrazione strutturata", icon=":material/bolt:", type="primary", use_container_width=True):
-                chosen = ss.indexed_documents if target == "ALL ACTIVE DOCUMENTS" else {target: ss.indexed_documents[target]}
-                pages_map = {name: meta["pages"] for name, meta in chosen.items()}
-                total_docs = len(pages_map)
+                chosen = list(names) if target == ALL_DOCUMENTS else [target]
                 bar = st.progress(0.0, text=batch_message(
-                    "Estrazione", 1, total_docs, 0, "analisi, normalizzazione e calcoli deterministici in corso…"))
+                    "Estrazione", 1, len(chosen), 0, "analisi, normalizzazione e calcoli deterministici in corso…"))
 
                 def on_extract_progress(done, total, doc, err):
                     pct = progress_percent(done, total, 0, 90)           # last 10%: consolidation of the results
@@ -700,84 +578,73 @@ def render_ui():
                                            else "normalizzazione e calcoli deterministici completati")
                     bar.progress(pct / 100, text=batch_message("Estrazione", done, total, pct, detail))
 
-                result = extract_for_documents(pages_map, schema_name, module_id=mid, on_progress=on_extract_progress,
-                                               document_ids=_doc_ids(chosen))
-                bar.progress(0.95, text="Consolidamento dei record e validazione dello schema (95%)…")
-                done = [d for d in pages_map if d not in result.get("errors", {})]
-                existing = ss.extracted_data.get(mid, {}).get(schema_name)
-                ss.extracted_data.setdefault(mid, {})[schema_name] = merge_result(existing, {**result, "processed_documents": done})
-                ss.reviewed_data.setdefault(mid, {}).pop(schema_name, None)
-                vkey = (mid, schema_name)
-                ss.editor_version[vkey] = ss.editor_version.get(vkey, 0) + 1
-                bar.progress(1.0, text=f"Estrazione: {schema.label} completata (100%)")
-                for name, error in result.get("errors", {}).items():
-                    st.warning(f"{name}: {error}")
-                if not result.get("errors"):
-                    st.success(f"Record estratti: {result.get('total_records', 0)}")
-        current = ss.extracted_data.get(mid, {}).get(schema_name)
-        if current and current.get("records"):
-            records = current["records"]
-            reviewed = ss.reviewed_data.get(mid, {}).get(schema_name)
-            source_records = reviewed if reviewed is not None else records
-            st.metric("Record disponibili per revisione", len(source_records))
-            df = records_to_dataframe(source_records, schema)
+                try:
+                    outcome = run_manual_extraction(ctx, chosen, mid, schema_name, on_progress=on_extract_progress)
+                except (AmbiguousDocumentNames, ExtractionFailed, NoDocuments, ReviewRejected) as exc:
+                    st.error(str(exc))
+                else:
+                    bar.progress(0.95, text="Consolidamento dei record e validazione dello schema (95%)…")
+                    _bump_editor_versions(outcome.changed_routes)
+                    bar.progress(1.0, text=f"Estrazione: {schema.label} completata (100%)")
+                    for name, error in outcome.errors.items():
+                        st.warning(f"{name}: {error}")
+                    if not outcome.errors:
+                        st.success(f"Record estratti: {outcome.total_records}")
+        df = review_grid(ctx, ss.document_ids, mid, schema_name)
+        if not df.empty:
+            st.metric("Record disponibili per revisione", len(df))
             version = ss.editor_version.get((mid, schema_name), 0)
-            edited_df = st.data_editor(df, use_container_width=True, num_rows="dynamic", key=f"editor_{mid}_{schema_name}_{version}", column_config={"_rid": None}, disabled=["source_document", "source_page"])
-            ss.reviewed_data.setdefault(mid, {})[schema_name] = dataframe_to_records(edited_df, source_records, schema)
-            st.caption("Le modifiche manuali vengono normalizzate nuovamente e i campi derivati sono ricalcolati dal motore esistente.")
+            edited_df = st.data_editor(
+                df, use_container_width=True, num_rows="dynamic", key=f"editor_{mid}_{schema_name}_{version}",
+                column_config={"_rid": None, "source_document": st.column_config.SelectboxColumn(
+                    "source_document", options=[d.name for d in docs])},
+                disabled=["source_page"])
+            try:
+                save_review_grid(ctx, ss.document_ids, mid, schema_name, edited_df)
+            except (ReviewRejected, AmbiguousDocumentNames) as exc:
+                st.warning(str(exc))
+            st.caption("Le modifiche manuali vengono normalizzate nuovamente e i campi derivati sono ricalcolati dal motore esistente. "
+                       "Le nuove righe devono indicare il documento di origine.")
             fields = schema.ordered_field_names()
-            labels = schema.all_labels()
-            selected = st.multiselect("Campi inclusi nei report", fields, default=ss.export_fields.get(mid, {}).get(schema_name, fields), format_func=lambda f: labels.get(f, f), key=f"export_cols_{mid}_{schema_name}")
+            field_labels = schema.all_labels()
+            selected = st.multiselect("Campi inclusi nei report", fields, default=ss.export_fields.get(mid, {}).get(schema_name, fields), format_func=lambda f: field_labels.get(f, f), key=f"export_cols_{mid}_{schema_name}")
             ss.export_fields.setdefault(mid, {})[schema_name] = selected
-            payload = build_export_payload(mid)
-            prefix = current_module.report.get("filename_prefix", "REPORT")
+            exports = build_module_exports(ctx, ss.document_ids, mid, ss.export_fields.get(mid, {}))
+            stamp = ctx.now()
             c_excel, c_word = st.columns(2, gap="large")
-            excel_bytes = create_styled_excel_report(extracted_data_by_schema=payload, source_documents=list(ss.indexed_documents), company_profile=ss.company_profile, selected_fields_by_schema=ss.export_fields.get(mid, {}), module_id=mid)
-            word_bytes = create_styled_word_report(extracted_data_by_schema=payload, source_documents=list(ss.indexed_documents), company_profile=ss.company_profile, selected_fields_by_schema=ss.export_fields.get(mid, {}), module_id=mid)
             with c_excel:
-                st.download_button("Scarica Excel ufficiale", excel_bytes, file_name=f"Report_{prefix}_{schema_name}_{datetime.now():%Y%m%d}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", icon=":material/table_chart:", use_container_width=True)
+                st.download_button("Scarica Excel ufficiale", exports.xlsx, file_name=f"Report_{exports.prefix}_{schema_name}_{stamp:%Y%m%d}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", icon=":material/table_chart:", use_container_width=True)
             with c_word:
-                st.download_button("Scarica report Word", word_bytes, file_name=f"Verbale_{prefix}_{datetime.now():%Y%m%d}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon=":material/description:", use_container_width=True)
+                st.download_button("Scarica report Word", exports.docx, file_name=f"Verbale_{exports.prefix}_{stamp:%Y%m%d}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon=":material/description:", use_container_width=True)
 
     # PAGE 5 — deadlines and notifications
     elif "Avvisi" in page:
         section_title("Monitoraggio Scadenze & Avvisi", "Scadenze attive, stato di conformità e gestione dei canali di notifica.")
-        active = get_active_deadlines()
-        today = datetime.now().date()
-        overdue = 0
-        soon = 0
-        for item in active:
-            try:
-                days = (datetime.fromisoformat(str(item["due_date"])).date() - today).days
-                overdue += days < 0
-                soon += 0 <= days <= 30
-            except (ValueError, TypeError, KeyError):
-                pass
+        kpis = dashboard_kpis(ctx)
         a, b, c = st.columns(3)
-        a.metric("Scadenze attive", len(active))
-        b.metric("Scadute", overdue)
-        c.metric("Entro 30 giorni", soon)
+        a.metric("Scadenze attive", kpis.active)
+        b.metric("Scadute", kpis.overdue)
+        c.metric("Entro 30 giorni", kpis.due_soon)
         c_sync, c_sim = st.columns(2, gap="large")
         with c_sync:
             if st.button("Sincronizza scadenze dai record", icon=":material/sync:", use_container_width=True):
-                count = sync_deadlines_to_db(collect_payload(ss.extracted_data, ss.reviewed_data), ss.indexed_documents.keys(),
-                                             active_doc_ids=_doc_ids(ss.indexed_documents).values())
+                count = sync_deadlines(ctx, ss.document_ids)
                 st.success(f"Scadenze sincronizzate: {count}")
                 st.rerun()
         with c_sim:
             if st.button("Simula invio (dry-run)", icon=":material/science:", use_container_width=True):
-                ss.last_dispatch_result = ("dry_run", dispatch_alerts(dry_run=True))
-        email_notifier, sms_notifier = SmtpEmailNotifier(), TwilioSmsNotifier()
+                ss.last_dispatch_result = ("dry_run", alerts.simulate_dispatch(ctx).stats)
+        channels = alerts.notifier_status()
         st.markdown("#### Canali di notifica")
         e1, e2 = st.columns(2)
-        e1.markdown(f"**Email** · {'Configurato' if email_notifier.configured else 'Non configurato'}")
-        e2.markdown(f"**SMS** · {'Configurato' if sms_notifier.configured else 'Non configurato'}")
-        for name, notifier in (("Email", email_notifier), ("SMS", sms_notifier)):
-            if not notifier.configured:
-                st.caption(f"{name}: imposta {', '.join(notifier.missing_settings())} nel file .env "
+        for column, channel in zip((e1, e2), channels):
+            column.markdown(f"**{channel.name}** · {'Configurato' if channel.configured else 'Non configurato'}")
+        for channel in channels:
+            if not channel.configured:
+                st.caption(f"{channel.name}: imposta {', '.join(channel.missing_settings)} nel file .env "
                            f"(o nei Secrets di Streamlit Cloud) e riavvia l'applicazione.")
 
-        readiness = check_dispatch_readiness()
+        readiness = alerts.readiness(ctx)
         st.markdown("#### Stato dell'invio")
         if readiness.can_send:
             st.success(f"Pronto per l'invio: {readiness.n_alerts} scadenze in soglia, "
@@ -790,15 +657,16 @@ def render_ui():
 
         # The button is never disabled: a click always answers, either by sending or by explaining why nothing is sent.
         if st.button("Invia avvisi", icon=":material/send:", type="primary", use_container_width=True):
-            if not readiness.can_send:
-                ss.last_dispatch_result = None
-                st.error("Invio non eseguito: " + " ".join(readiness.blockers))
-            else:
-                send_errors: List[str] = []
+            try:
                 with st.spinner("Invio degli avvisi in corso…"):      # ephemeral: gone as soon as the dispatch ends
-                    result = dispatch_alerts(dry_run=False, errors=send_errors)
+                    sent = alerts.send_alerts(ctx)
+            except DispatchBlocked as exc:
+                ss.last_dispatch_result = None
+                st.error(str(exc))
+            else:
+                result = dict(sent.stats)
                 ss.last_dispatch_result = ("live", result)
-                ss.last_dispatch_errors = send_errors
+                ss.last_dispatch_errors = list(sent.errors)
                 n_sent = result.get("sent_email", 0) + result.get("sent_sms", 0)
                 if n_sent:
                     st.success(f"Notifiche inviate con successo: {result.get('sent_email', 0)} email, "
@@ -822,13 +690,12 @@ def render_ui():
                 for err in ss.get("last_dispatch_errors") or []:
                     st.error(err)
         st.markdown("#### Registro scadenze attive")
-        if active:
-            df = pd.DataFrame(active)
-            cols = [c for c in ["due_date", "description", "module_id", "source_document", "source_page"] if c in df.columns]
-            df = df[cols].rename(columns={"due_date": "Data scadenza", "description": "Obbligo", "module_id": "Modulo", "source_document": "Documento", "source_page": "Pagina"})
+        if kpis.deadlines:
+            df = pd.DataFrame([{"Data scadenza": d.due_date, "Obbligo": d.description, "Modulo": d.module_id,
+                                "Documento": d.source_document, "Pagina": d.source_page} for d in kpis.deadlines])
             st.dataframe(df, use_container_width=True, hide_index=True)
             if st.button("Svuota registro scadenze", icon=":material/delete_forever:", use_container_width=True, key="btn_clear_deadlines"):
-                n_removed = deactivate_all_deadlines()
+                n_removed = clear_registry(ctx)
                 ss.last_dispatch_result = None
                 ss.flash_msg = f"Registro scadenze svuotato · {n_removed} scadenze rimosse."
                 st.rerun()
@@ -842,18 +709,14 @@ def render_ui():
         with r2:
             channel = st.selectbox("Canale", ["email", "sms"], key="new_alert_ch")
         if st.button("Aggiungi destinatario", icon=":material/person_add:", use_container_width=True):
-            clean = address.strip()
-            valid = ("@" in clean and "." in clean) if channel == "email" else len(clean) >= 8
-            if not clean or not valid:
-                st.warning("Inserisci un indirizzo email o un numero di telefono valido.")
+            try:
+                alerts.add_recipient(channel, address)
+            except InvalidRecipient as exc:
+                st.warning(str(exc))
             else:
-                import uuid
-                if add_recipient(str(uuid.uuid4()), channel, clean):
-                    st.success("Destinatario aggiunto.")
-                    st.rerun()
-                else:
-                    st.error("Impossibile salvare il destinatario.")
-        recipients = get_active_recipients()
+                st.success("Destinatario aggiunto.")
+                st.rerun()
+        recipients = alerts.list_recipients()
         if recipients:
             st.dataframe(pd.DataFrame([{"Canale": r["channel"].upper(), "Destinatario": r["address"]} for r in recipients]), use_container_width=True, hide_index=True)
             c_sel_rec, c_del_rec, c_clear_rec = st.columns([2.5, 1.2, 1.3], gap="small")
@@ -867,12 +730,12 @@ def render_ui():
                 )
             with c_del_rec:
                 if st.button("Rimuovi destinatario", icon=":material/delete:", use_container_width=True, key="btn_remove_recipient"):
-                    if target_rec_id and deactivate_recipient_by_id(target_rec_id):
+                    if target_rec_id and alerts.remove_recipient(target_rec_id):
                         st.toast("Destinatario rimosso con successo.")
                         st.rerun()
             with c_clear_rec:
                 if st.button("Svuota tutti i destinatari", icon=":material/delete_forever:", use_container_width=True, key="btn_clear_all_recipients"):
-                    count = deactivate_all_recipients()
+                    count = alerts.clear_recipients()
                     st.toast(f"Tutti i destinatari sono stati rimossi ({count}).")
                     st.rerun()
         else:

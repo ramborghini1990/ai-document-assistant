@@ -1,0 +1,19 @@
+"""Read-only access to the declarative modules and schemas (`schemas/*.json`), so presentation code does not
+import the registry."""
+from __future__ import annotations
+
+from typing import List
+
+from app.extraction.registry import ModuleDef, get_module, list_modules, reload_registry
+
+
+def modules() -> List[ModuleDef]:
+    return list_modules()
+
+
+def module(module_id: str) -> ModuleDef:
+    return get_module(module_id)
+
+
+def reload_schemas() -> None:
+    reload_registry()

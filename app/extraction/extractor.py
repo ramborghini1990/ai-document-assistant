@@ -2,10 +2,16 @@ import json
 import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Union
-from app.ai.gemini import generate_structured_json
 from app.extraction.calculators import compute_value, compute_expiry_date
 from app.extraction.normalizer import count_standalone_numbers, normalize_date, normalize_number, normalize_plate
 from app.extraction.registry import FieldDef, SchemaDef, get_module, resolve_schema
+
+def generate_structured_json(prompt: str, system_instruction: str = "", max_attempts: int = 4,
+                             model: Optional[str] = None) -> str:
+    """Model call, resolved lazily so importing this module (e.g. for `finalize_record`) never loads the model SDK."""
+    from app.ai.gemini import generate_structured_json as _generate
+    return _generate(prompt, system_instruction=system_instruction, max_attempts=max_attempts, model=model)
+
 
 _NULL_TOKENS = {"null", "none", "", "-", "n/a"}
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

@@ -3,11 +3,16 @@
 [tool.mypy]
 python_version = "3.12"
 # Strict typing is enforced on the pure domain modules below; the rest of app/ is still untyped legacy.
-files = ["app/domain", "app/storage", "app/extraction", "app/alerts", "app/reporting/analytics.py"]
+files = ["app/domain", "app/storage", "app/extraction", "app/alerts", "app/services", "app/reporting/analytics.py"]
 strict = true
 explicit_package_bases = true
 # Do not report errors from the (not yet strict) modules these ones import.
 follow_imports = "silent"
+
+[[tool.mypy.overrides]]
+# Services call the legacy, still-untyped exporters and database helpers; everything else stays strict.
+module = "app.services.*"
+disallow_untyped_calls = false
 
 [tool.ruff.lint]
 # Minimal gate: syntax errors, undefined names, unused imports/variables. The existing findings

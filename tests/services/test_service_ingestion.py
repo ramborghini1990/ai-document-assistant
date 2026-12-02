@@ -1,0 +1,132 @@
+"""Ingestion and workspace lifecycle: characterization of `process_single_document` / `remove_single_document` /
+`_reset_vector_index_callback` of the old Streamlit module, plus the failure paths that must leave nothing behind."""
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.errors import UnreadableDocument
+from app.services.ingestion import ingest_document, list_workspace, remove_document, reset_workspace
+from app.storage.errors import NotFound
+
+
+def _file(name="fattura.pdf", text="contenuto del documento", **extra):
+    return SimpleNamespace(name=name, pages=[{"page_number": 1, "text": text, "is_scanned": False}], **extra)
+
+
+@pytest.mark.offline
+def test_ingest_persists_document_pages_and_chunks_under_one_id(ctx, fakes):
+    steps = []
+    result = ingest_document(ctx, _file(), "fattura.pdf", on_step=lambda f, label: steps.append((f, label)))
+    stored = ctx.repos.documents.get(result.document_id)
+    assert stored is not None and stored.filename == "fattura.pdf" and stored.user_id == ctx.user_id
+    assert ctx.repos.documents.get_pages(result.document_id)[0]["document_name"] == "fattura.pdf"
+    assert result.chunks == 1 and result.pages == 1
+    assert {c["document_id"] for c in fakes.index.chunks} == {result.document_id}
+    assert [round(f, 2) for f, _ in steps] == [0.05, 0.2, 0.35, 0.85]
+
+
+@pytest.mark.offline
+def test_list_workspace_returns_document_refs_with_the_session_shape(ctx, upload):
+    first, second = upload("a.pdf", "alfa"), upload("b.pdf", "beta")
+    docs = list_workspace(ctx, [second.document_id, first.document_id])
+    assert [d.name for d in docs] == ["b.pdf", "a.pdf"]                          # the order of the ids
+    assert docs[0].to_dict().keys() == {"id", "chunks", "pages", "status"}
+    assert docs[0].status == "Ready" and docs[0].chunks == 1 and docs[0].pages[0]["text"] == "beta"
+
+
+@pytest.mark.offline
+def test_same_filename_twice_gets_distinct_ids_and_keeps_both_chunk_sets(ctx, fakes, upload):
+    a, b = upload(text="contenuto di A"), upload(text="contenuto di B")
+    assert a.document_id != b.document_id
+    assert fakes.index.texts() == ["contenuto di A", "contenuto di B"]
+
+
+@pytest.mark.offline
+def test_unreadable_document_raises_and_persists_nothing(ctx, fakes):
+    with pytest.raises(UnreadableDocument, match="corrotto"):
+        ingest_document(ctx, _file(error="file corrotto"), "x.pdf")
+    with pytest.raises(UnreadableDocument, match="Nessun testo leggibile"):
+        ingest_document(ctx, SimpleNamespace(name="x.pdf", pages=[]), "x.pdf")
+    assert ctx.repos.documents.list_documents(include_removed=True) == [] and fakes.index.chunks == []
+
+
+@pytest.mark.offline
+def test_document_without_valid_chunks_raises_and_persists_nothing(ctx, fakes):
+    with pytest.raises(UnreadableDocument, match="chunk"):
+        ingest_document(ctx, _file(text=""), "vuoto.pdf")
+    assert ctx.repos.documents.list_documents(include_removed=True) == [] and fakes.index.chunks == []
+
+
+@pytest.mark.offline
+def test_embedding_failure_leaves_no_row_and_no_chunks(ctx, fakes):
+    fakes.embedder.fail = True
+    with pytest.raises(RuntimeError, match="embedding service down"):
+        ingest_document(ctx, _file(), "fattura.pdf")
+    assert ctx.repos.documents.list_documents(include_removed=True) == [] and fakes.index.chunks == []
+
+
+@pytest.mark.offline
+def test_index_failure_marks_the_document_removed_and_leaves_no_chunks(ctx, fakes):
+    fakes.index.fail_add = True
+    with pytest.raises(RuntimeError, match="index unavailable"):
+        ingest_document(ctx, _file(), "fattura.pdf")
+    assert ctx.repos.documents.list_documents() == []                            # not visible
+    (gone,) = ctx.repos.documents.list_documents(include_removed=True)
+    assert gone.removed_at is not None and ctx.repos.documents.get_pages(gone.document_id, ) == ()
+    assert fakes.index.chunks == [] and fakes.index.removed == [gone.document_id]
+
+
+@pytest.mark.offline
+def test_page_save_failure_rolls_back_the_document_row(ctx, fakes, monkeypatch):
+    def boom(*args, **kwargs):
+        raise ValueError("pages[0].text must be a str")
+
+    monkeypatch.setattr(ctx.repos.documents, "save_pages", boom)
+    with pytest.raises(ValueError, match="pages"):
+        ingest_document(ctx, _file(), "fattura.pdf")
+    assert ctx.repos.documents.list_documents() == [] and fakes.index.chunks == []
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name", ["", "   "])
+def test_blank_file_name_is_rejected(ctx, name):
+    with pytest.raises(ValueError, match="name"):
+        ingest_document(ctx, _file(), name)
+
+
+@pytest.mark.offline
+def test_remove_document_keeps_the_other_uploads_chunks_and_pages(ctx, fakes, upload):
+    a, b = upload(text="contenuto di A"), upload(text="contenuto di B")
+    remove_document(ctx, a.document_id)
+    assert fakes.index.texts() == ["contenuto di B"]
+    assert ctx.repos.documents.get(a.document_id) is None and ctx.repos.documents.get(b.document_id) is not None
+    assert [d.name for d in list_workspace(ctx, [a.document_id, b.document_id])] == ["fattura.pdf"]
+
+
+@pytest.mark.offline
+def test_remove_unknown_or_foreign_tenant_document_raises_and_touches_nothing(ctx, other_tenant, fakes, upload):
+    mine = upload()
+    with pytest.raises(NotFound):
+        remove_document(ctx, "no-such-id")
+    with pytest.raises(NotFound):
+        remove_document(other_tenant, mine.document_id)
+    assert ctx.repos.documents.get(mine.document_id) is not None
+    assert fakes.index.removed == [] and len(fakes.index.chunks) == 1
+
+
+@pytest.mark.offline
+def test_reset_workspace_removes_only_the_given_ids_and_empty_means_nothing(ctx, fakes, upload):
+    a = upload(text="contenuto di A")
+    upload(text="contenuto di B")
+    assert reset_workspace(ctx, []) == 0                                         # an empty scope is "nothing"
+    assert len(fakes.index.chunks) == 2
+    assert reset_workspace(ctx, [a.document_id, "already-gone"]) == 1            # unknown ids are skipped
+    assert fakes.index.texts() == ["contenuto di B"]
+
+
+@pytest.mark.offline
+def test_list_workspace_skips_removed_and_foreign_documents(ctx, other_tenant, upload):
+    mine, gone = upload("a.pdf", "alfa"), upload("b.pdf", "beta")
+    remove_document(ctx, gone.document_id)
+    theirs = upload("t.pdf", "terzo", context=other_tenant)
+    assert [d.name for d in list_workspace(ctx, [mine.document_id, gone.document_id, theirs.document_id])] == ["a.pdf"]
