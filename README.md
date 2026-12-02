@@ -98,7 +98,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`) | Users, conversations, company tenant profiles, deadlines, and alert logs (WAL mode) |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (630/630 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (806/806 passing) |
 
 ---
 
@@ -108,6 +108,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 ai-document-assistant/
 ├── .streamlit/
 │   └── config.toml             # Custom dark glassmorphism theme settings
+├── api/                        # FastAPI adapter over app/services (/v1 REST, tenant headers, DTOs)
 ├── app/
 │   ├── ai/
 │   │   ├── gemini.py           # Google GenAI SDK client, key rotation & retry backoff
@@ -239,7 +240,16 @@ python -m app.alerts.run --dry-run
 python -m app.alerts.run --today 2026-10-15
 ```
 
-### 3. Run System Healthcheck
+### 3. Run the REST API (Phase 2)
+```bash
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, liveness at `/health`. Send
+`X-Tenant-ID` (optional, defaults to `DEFAULT_TENANT_ID`) and `X-Reviewer-ID` (required for writes) headers. They are
+**unauthenticated claims**: bind to localhost or run behind a trusted gateway (see `docs/adr/0002-api-adapter.md`).
+`API_MAX_UPLOAD_BYTES` caps an upload (default 25 MiB).
+
+### 4. Run System Healthcheck
 Verify registry schemas, SQLite tables, and the complete test suite:
 ```bash
 python check_health.py

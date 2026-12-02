@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Prep Step 5 completed (application service layer in `app/services/`, Streamlit UI cut-over); Phase 2 prep continues with the FastAPI adapter.
+- **Current Milestone:** Phase 2 FastAPI adapter completed (`api/`, ADR 0002); next: background jobs (Celery) and Postgres.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 630/630 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 806/806 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Phase 2: tenant-aware FastAPI adapter (`api/`) over `app/services/`
+- New `api/`: `main.py` (`create_app(context_factory)`, `uvicorn api.main:app`), `deps.py` (per-request `ServiceContext` from `X-Tenant-ID` / `X-Reviewer-ID`; absent tenant = default tenant, blank or malformed = 400, no reviewer default), `errors.py` (one error envelope, status table for every service error), `schemas.py` (Pydantic v2 DTOs, field status pinned to `FieldStatus`), `limits.py` (upload cap before multipart parsing) and `routers/` for health, catalog, documents, routing, extraction, review and audit events, reports, deadlines, dashboard, alerts, chat and profile. Local rules in `api/CLAUDE.md`; decisions in `docs/adr/0002-api-adapter.md`.
+- Tenancy: documents, extraction, review, deadlines and KPIs are tenant-scoped; alerts, company profile, chat and report exports answer 403 `tenant_not_supported` for any tenant other than the default one until those stores get `tenant_id`. The two headers are unauthenticated claims: run on localhost or behind a trusted gateway.
+- Review: `POST /v1/review/grid` returns a `version` (hash of the stored records) and `PUT /v1/review` requires it (409 `stale_grid` otherwise), so positional row ids cannot be applied to changed records; a save, a document removal and a live dispatch need `X-Reviewer-ID`.
+- Additive service functions (existing behaviour unchanged): `ingestion.list_tenant_documents` / `require_live_documents`, `identity.ensure_user` / `is_default_tenant`, `review.review_rows` / `save_review_rows` / `grid_version` / `list_audit_events`, `chat.require_conversation`, `catalog.require_module`, `health.check_readiness`, `errors.StaleGrid`; `database.ensure_user` / `get_conversation_owner`.
+- Dependencies pinned: `fastapi`, `python-multipart`, `uvicorn` (`requirements.txt`), `httpx` (`requirements-dev.txt`); `pyproject.toml` adds `api` to the mypy targets; `check_health.py` label; fakes moved to `tests/fakes_support.py`.
+- Suite: 806 passed (was 630); mypy strict clean on 70 source files. New tests in `tests/api/` (layering, headers, errors, documents, extraction, review, reports, deadlines, chat, alerts, profile) and `tests/services/test_service_api_support.py`. Accepted limits (ADR 0002): stale-grid check is not atomic with the save, legacy connection style in two new `database.py` helpers, filename-keyed hand-added review rows, `ensure_user` on a chat read.
 
 ### 2026-12-02 — Prep Step 5: application service layer and Streamlit UI cut-over
 - New `app/services/`: `ingestion`, `routing`, `extraction`, `review`, `reports`, `deadlines`, `alerts`, `chat`, `dashboard`, `profile`, `catalog`, plus `context.py` (`ServiceContext`), `ports.py`, `adapters.py` (lazy model / Chroma / legacy SQLite wrappers), `bootstrap.py`, `errors.py`, `results.py` and local rules in `app/services/CLAUDE.md`. Importing the package loads neither `google.genai`, `chromadb` nor `streamlit`.

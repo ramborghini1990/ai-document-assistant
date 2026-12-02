@@ -1,0 +1,28 @@
+# api — local rules
+
+Loaded when Claude reads or edits files in this folder. The API is a thin, synchronous adapter over `app/services/`
+(ADR 0002): transport, validation of the request shape and DTO conversion, nothing else.
+
+- Imports from `app`: `app.services.*` and `app.logging_config` only (a test scans them). Never a repository
+  (`ctx.repos`), the vector index, a model, `sqlite3`, `pandas`, `streamlit` or another `app.*` package. If a router
+  needs something the services do not expose, add a small service function with a test in `tests/services/`.
+- A router is: dependency (`Ctx` / `ActorCtx`), one service call, a DTO. No loop over records, no date arithmetic, no
+  calculation, no business rule, no `if` on a domain value. Guard clauses on the request itself are fine.
+- Identity: `X-Tenant-ID` (absent = default tenant, malformed = 400, never a fallback) and `X-Reviewer-ID` (no
+  default). Use `ActorCtx` for any write that needs an audit identity, and `DefaultTenantOnly` on a router that reaches
+  an installation-wide store (alerts, profile, conversations, anything embedding the profile). Both headers are
+  unauthenticated claims; do not add logic that treats them as proof of identity.
+- Scope: every call on documents takes an explicit non-empty `document_ids` (`ScopedRequest`); call
+  `ingestion.require_live_documents` first when "nothing live" must be a 404. Never default to all documents.
+- Errors: raise a service error or `ApiError`; the handlers in `errors.py` build the envelope. A new service error
+  needs a row in `SERVICE_ERRORS` (a test fails otherwise). Never map a bare `ValueError`. Never put an exception
+  message of an unexpected error in a response.
+- Review: `PUT /v1/review` carries the `version` of the grid it edited; never remove that check (positions are not stable).
+  Upload size is capped twice (`limits.py`: middleware before parsing, exact check in the endpoint).
+- DTOs (`schemas.py`): requests `extra="forbid"`, no coercion; responses from `model_validate(service_result)`. The
+  field status literal must equal `FieldStatus` (a test pins it): a new status is an architecture change, ask first.
+- Endpoints are plain `def` (blocking services run in the threadpool). No `st.*`, no globals; the process-wide context is
+  built lazily in `create_app`.
+- Tests: `tests/api/` with `TestClient`, the fakes of `tests/fakes_support.py`, real SQLite on `isolated_database`.
+  Every new endpoint needs a cross-tenant 404 (or 403 for a gated one) test and a negative test for each "never
+  guess" rule it has.

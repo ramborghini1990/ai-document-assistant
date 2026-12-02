@@ -44,7 +44,7 @@ This document defines the non-negotiable architectural invariants, development w
 - Document removal must evict records and deactivate deadlines (`deactivate_deadlines_for_document`, `deactivate_missing_deadlines`).
 
 ### 🔴 Principle 6: Test-Driven Stability & Zero Regressions
-- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 630/630 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
+- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 806/806 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
 - Any new architectural feature or bug fix must be accompanied by offline unit/integration tests in `tests/`.
 
 ---
@@ -56,6 +56,7 @@ ai-document-assistant/
 ├── AGENTS.md                   # This file (AI engineering constitution)
 ├── PROJECT_STATE.md            # Living memory of milestones, architecture & next steps
 ├── schemas/                    # Declarative JSON schemas (fields, computed, alerts, routing)
+├── api/                        # FastAPI adapter over app/services (routers, DTOs, deps; ADR 0002)
 ├── app/
 │   ├── ai/                     # Gemini client, retry logic & prompt templates
 │   ├── alerts/                 # Deadlines extraction, scanner, dispatcher, store & sync

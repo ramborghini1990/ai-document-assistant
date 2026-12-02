@@ -7,7 +7,9 @@ cannot flood the audit trail.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import hashlib
+import json
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 
@@ -15,11 +17,12 @@ from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.extraction.registry import SchemaDef, resolve_schema
 from app.extraction.review import dataframe_to_records, records_to_dataframe
 from app.services.context import ServiceContext
-from app.services.errors import ReviewRejected
+from app.services.errors import ReviewRejected, StaleGrid
 from app.services.extraction import load_records
 from app.services.ingestion import live_documents, stored_ids_by_name
 from app.services.results import ReviewOutcome
-from app.storage.protocols import ReviewEdit
+from app.storage.errors import NotFound
+from app.storage.protocols import ReviewEdit, ReviewEvent
 
 ROW_ADDED = "row_added"
 ROW_DELETED = "row_deleted"
@@ -156,3 +159,58 @@ def save_review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id
                              processed_documents=None if existing is None else existing.processed_documents),
             tenant_id=ctx.tenant_id)
     return ReviewOutcome(changed=True, saved_documents=len(plans), events=events)
+
+
+# ----------------------------------------------------------------------------- JSON adapters (API)
+def review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id: str,
+                schema_name: str) -> List[Dict[str, Any]]:
+    """`review_grid` as plain rows (column -> display text), so a transport layer needs no DataFrame."""
+    grid = review_grid(ctx, document_ids, module_id, schema_name)
+    return [{str(column): value for column, value in row.items()} for row in grid.to_dict(orient="records")]
+
+
+def grid_version(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str) -> str:
+    """A fingerprint of the stored records the review grid is built from (SHA-256 of their canonical JSON, in grid
+    order). It changes whenever a record is added, removed, re-extracted or reviewed, so a caller that holds a grid can
+    tell that its row positions (`_rid`) are no longer valid."""
+    _schema(module_id, schema_name)
+    records = load_records(ctx, document_ids, module_id, schema_name)
+    canonical = json.dumps(records, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
+                     rows: Sequence[Mapping[str, Any]], *, expected_version: Optional[str] = None) -> ReviewOutcome:
+    """`save_review_grid` for rows given as mappings. Nothing is guessed: an unknown column is rejected, and a row
+    that names an original (`_rid`) must carry every column, because a missing cell would silently blank the value.
+    A row without `_rid` is a hand-added one: the cells it does not set are blank. Same rules and outcome as
+    `save_review_grid` otherwise (an empty list deletes every row of the schema, audited as `row_deleted`).
+
+    `expected_version` (from `grid_version`, taken when the caller read the grid): when given and different from the
+    current one, raises `StaleGrid` before anything is written, because `_rid` is a position in the current records and
+    would pair the edits with the wrong records. The check and the write are two steps, not one transaction: a change
+    landing in between is still possible and is narrowed, not closed (ADR 0002)."""
+    schema = _schema(module_id, schema_name)
+    if expected_version is not None and expected_version != grid_version(ctx, document_ids, module_id, schema_name):
+        raise StaleGrid("La griglia è cambiata dopo la lettura: ricarica i dati e ripeti le modifiche.")
+    columns = [str(c) for c in records_to_dataframe([], schema).columns]
+    for position, row in enumerate(rows, start=1):
+        unknown = sorted(str(key) for key in row if key not in columns)
+        if unknown:
+            raise ReviewRejected(f"Riga {position}: colonne sconosciute: {', '.join(unknown)}")
+        if _text(row.get("_rid")):
+            missing = [c for c in columns if c not in row]
+            if missing:
+                raise ReviewRejected(f"Riga {position}: colonne mancanti: {', '.join(missing)}")
+    edited = pd.DataFrame([{c: row.get(c, "") for c in columns} for row in rows], columns=columns, dtype="object")
+    return save_review_grid(ctx, document_ids, module_id, schema_name, edited)
+
+
+def list_audit_events(ctx: ServiceContext, document_id: str, *, schema_name: Optional[str] = None,
+                      record_key: Optional[str] = None) -> List[ReviewEvent]:
+    """The review audit trail of one document, oldest first. Works after the document was removed; raises `NotFound`
+    for an id that never existed for this tenant (a foreign tenant's document counts as unknown)."""
+    if ctx.repos.documents.get(document_id, tenant_id=ctx.tenant_id, include_removed=True) is None:
+        raise NotFound(f"document {document_id!r} not found")
+    return list(ctx.repos.reviews.list_events(document_id, schema_name=schema_name, record_key=record_key,
+                                              tenant_id=ctx.tenant_id))

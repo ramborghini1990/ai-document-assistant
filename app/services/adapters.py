@@ -70,8 +70,16 @@ def create_user() -> str:
     return legacy_db.create_user()
 
 
+def ensure_user(user_id: str) -> None:
+    legacy_db.ensure_user(user_id)
+
+
 def create_conversation(user_id: str) -> str:
     return legacy_db.create_conversation(user_id)
+
+
+def conversation_owner(conversation_id: str) -> Optional[str]:
+    return legacy_db.get_conversation_owner(conversation_id)
 
 
 def save_message(conversation_id: str, role: str, content: str) -> str:

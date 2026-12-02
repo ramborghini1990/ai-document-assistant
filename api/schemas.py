@@ -1,0 +1,338 @@
+"""Pydantic v2 request and response models.
+
+Requests forbid unknown keys and never coerce (`"3"` is not 3). Responses are built from the frozen service results with
+`model_validate(...)` (attribute access, so this module imports nothing from `app`). The field status is spelled out as
+a `Literal` and a test pins it to the domain enum: a new status is an architecture change, not an API change.
+"""
+from __future__ import annotations
+
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator
+
+FieldStatusName = Literal["EXTRACTED", "EDITED", "CALCULATED", "UNCERTAIN", "MISSING"]
+Scalar = Union[str, int, float, None]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
+def _enum_value(value: Any) -> Any:
+    return getattr(value, "value", value)
+
+
+class RequestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ResponseModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True, frozen=True)
+
+
+class ScopedRequest(RequestModel):
+    """The workspace of a call: explicit ids, at least one. An empty list is a 422, never "everything"."""
+
+    document_ids: List[Name] = Field(min_length=1, max_length=500)
+
+    @field_validator("document_ids")
+    @classmethod
+    def _unique(cls, ids: List[str]) -> List[str]:
+        return list(dict.fromkeys(ids))                    # same id twice is the same document, order kept
+
+
+class RouteRef(BaseModel):
+    """A (module, schema) route. Used in requests and responses; validated against the registry by the services."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    module_id: Name
+    schema_name: Name
+
+    @classmethod
+    def of(cls, route: Tuple[str, str]) -> "RouteRef":
+        return cls(module_id=route[0], schema_name=route[1])
+
+    def as_tuple(self) -> Tuple[str, str]:
+        return (self.module_id, self.schema_name)
+
+
+# ----------------------------------------------------------------------------- health, catalog
+class HealthOut(ResponseModel):
+    status: Literal["ok"] = "ok"
+
+
+class ReadyOut(ResponseModel):
+    status: Literal["ready", "not_ready"]
+    database: bool
+    modules: int
+    schemas: int
+
+
+class CatalogField(ResponseModel):
+    name: str
+    type: str
+    label: str
+    description: str
+    required: bool
+
+
+def _values(value: Any) -> Any:
+    """The registry keeps schemas and fields in dicts keyed by name; the API lists them in registry order."""
+    return list(value.values()) if isinstance(value, dict) else value
+
+
+class CatalogSchema(ResponseModel):
+    name: str
+    label: str
+    description: str
+    fields: Annotated[List[CatalogField], BeforeValidator(_values)]
+
+
+class CatalogModule(ResponseModel):
+    module_id: str
+    label: str
+    version: str
+    schemas: Annotated[List[CatalogSchema], BeforeValidator(_values)]
+
+
+class RouteOptionOut(ResponseModel):
+    module_id: str
+    schema_name: str
+    label: str
+
+
+# ----------------------------------------------------------------------------- documents, routing
+class DocumentOut(ResponseModel):
+    document_id: str
+    name: str = Field(validation_alias="filename")
+    uploaded_at: str
+
+
+class DocumentDetailOut(ResponseModel):
+    document_id: str
+    name: str
+    chunks: int
+    pages: int
+    status: str
+
+
+class IngestOut(ResponseModel):
+    document_id: str
+    name: str
+    chunks: int
+    pages: int
+
+
+class RoutingPlanIn(ScopedRequest):
+    preferred_module: Optional[Name] = None
+
+
+class RoutingDecisionOut(BaseModel):
+    document_id: str
+    document: str
+    route: Optional[RouteRef]
+    score: float
+    runner_up: Optional[RouteRef]
+    reason: str
+
+
+class RoutingPlanOut(BaseModel):
+    decisions: List[RoutingDecisionOut]
+
+
+# ----------------------------------------------------------------------------- extraction
+class ManualExtractionIn(ScopedRequest):
+    module_id: Name
+    schema_name: Name
+
+
+class PipelineExtractionIn(ScopedRequest):
+    """`routes`: document id -> route, or null to exclude it (the automatic plan is `POST /v1/routing/plan`).
+    `routed_to`: the mapping returned by the previous pipeline run (session bookkeeping owned by the caller)."""
+
+    routes: Dict[Name, Optional[RouteRef]]
+    routed_to: Dict[Name, RouteRef] = Field(default_factory=dict)
+
+
+class ExtractionOut(BaseModel):
+    n_tasks: int
+    total_records: int
+    errors: Dict[str, str]
+    changed_routes: List[RouteRef]
+    routed_to: Dict[str, RouteRef]
+
+
+# ----------------------------------------------------------------------------- review
+class FieldValueOut(ResponseModel):
+    raw_value: Optional[str]
+    normalized_value: Scalar
+    status: Annotated[FieldStatusName, BeforeValidator(_enum_value)]
+
+
+class ReviewGridIn(ScopedRequest):
+    module_id: Name
+    schema_name: Name
+
+
+class ReviewGridOut(BaseModel):
+    """`version` fingerprints the stored records the rows were built from; send it back unchanged on `PUT /v1/review`."""
+
+    version: str
+    columns: List[str]
+    rows: List[Dict[str, str]]
+
+
+class ReviewSaveIn(ReviewGridIn):
+    """Rows exactly as `ReviewGridOut` returned them (cells are display text), with its `version`. A row that carries
+    `_rid` must carry every column; a row without `_rid` is a new one and names a workspace document in
+    `source_document`. A `version` that no longer matches the stored records is a 409 and nothing is written."""
+
+    version: Name
+    rows: List[Dict[str, Optional[str]]]
+
+
+class ReviewOutcomeOut(ResponseModel):
+    changed: bool
+    saved_documents: int
+    events: int
+
+
+class AuditEventOut(ResponseModel):
+    event_id: str
+    document_id: str
+    module_id: Optional[str]
+    schema_name: str
+    field_name: str
+    record_key: Optional[str]
+    source_page: Optional[int]
+    reason: Optional[str]
+    reviewer_id: str
+    reviewed_at: str
+    old_value: Optional[FieldValueOut]
+    new_value: FieldValueOut
+
+
+# ----------------------------------------------------------------------------- reports
+ReportFormat = Literal["xlsx", "docx"]
+
+
+class ModuleReportIn(ScopedRequest):
+    """`selected_fields`: schema -> field names to include (a schema left out, or an empty list, means all)."""
+
+    selected_fields: Dict[Name, List[Name]] = Field(default_factory=dict)
+
+
+class PlatformReportIn(ScopedRequest):
+    preferred_module: Name
+    routes: Dict[Name, Optional[RouteRef]] = Field(default_factory=dict)
+    selected_fields: Dict[Name, Dict[Name, List[Name]]] = Field(default_factory=dict)
+
+
+# ----------------------------------------------------------------------------- deadlines, dashboard
+class DeadlineSyncIn(ScopedRequest):
+    pass
+
+
+class DeadlineSyncOut(BaseModel):
+    live_deadlines: int
+
+
+class DeadlinesClearedOut(BaseModel):
+    deactivated: int
+
+
+class DeadlineOut(ResponseModel):
+    deadline_id: str
+    module_id: str
+    schema_name: str
+    field_name: str
+    description: str
+    due_date: str
+    thresholds: List[int]
+    active: bool
+    created_at: str
+    source_document: Optional[str]
+    source_page: Optional[int]
+    source_document_id: Optional[str]
+
+
+class KpisOut(BaseModel):
+    active: int
+    overdue: int
+    due_soon: int
+    deadlines: List[DeadlineOut]
+
+
+# ----------------------------------------------------------------------------- alerts
+class RecipientIn(RequestModel):
+    channel: str
+    address: str
+
+
+class RecipientOut(BaseModel):
+    id: str
+    channel: str
+    address: str
+
+
+class RecipientsClearedOut(BaseModel):
+    deactivated: int
+
+
+class ChannelStatusOut(ResponseModel):
+    name: str
+    configured: bool
+    missing_settings: List[str]
+
+
+class ReadinessOut(ResponseModel):
+    can_send: bool
+    blockers: List[str]
+    warnings: List[str]
+    n_deadlines: int
+    n_alerts: int
+    n_email: int
+    n_sms: int
+    email_configured: bool
+    sms_configured: bool
+    pending: int
+
+
+class DispatchOut(ResponseModel):
+    stats: Dict[str, int]
+    errors: List[str]
+    dry_run: bool
+
+
+# ----------------------------------------------------------------------------- chat, profile
+class ConversationOut(BaseModel):
+    conversation_id: str
+
+
+class AskIn(ScopedRequest):
+    conversation_id: Name
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+class AnswerOut(BaseModel):
+    answer: str
+
+
+class MessageOut(BaseModel):
+    id: str
+    role: str
+    content: str
+    created_at: Optional[str] = None
+
+
+class ProfileIn(RequestModel):
+    company_name: Annotated[str, StringConstraints(max_length=256)]
+    vat_number: Annotated[str, StringConstraints(max_length=64)] = ""
+    address: Annotated[str, StringConstraints(max_length=512)] = ""
+    rsga_name: Annotated[str, StringConstraints(max_length=256)] = ""
+    technical_director: Annotated[str, StringConstraints(max_length=256)] = ""
+
+
+class ProfileOut(BaseModel):
+    company_name: str
+    vat_number: str
+    address: str
+    rsga_name: str
+    technical_director: str

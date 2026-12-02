@@ -11,6 +11,7 @@ from app.services.context import ServiceContext
 from app.services.errors import AnswerFailed, NoDocuments
 from app.services.extraction import load_payload
 from app.services.ingestion import live_documents
+from app.storage.errors import NotFound
 
 
 def start_session(ctx: ServiceContext) -> Tuple[str, str]:
@@ -23,6 +24,13 @@ def new_conversation(ctx: ServiceContext) -> str:
     if not ctx.user_id.strip():
         raise ValueError("the context has no user: call ServiceContext.for_user first")
     return adapters.create_conversation(ctx.user_id)
+
+
+def require_conversation(ctx: ServiceContext, conversation_id: str) -> None:
+    """Raise `NotFound` unless the conversation exists and belongs to the context's user (a conversation of another
+    user is "not found", never readable or writable). For callers with no session, such as the API."""
+    if not ctx.user_id.strip() or adapters.conversation_owner(conversation_id) != ctx.user_id:
+        raise NotFound(f"conversation {conversation_id!r} not found")
 
 
 def history(conversation_id: str) -> List[Dict[str, Any]]:

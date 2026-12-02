@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from typing import Tuple
 
-from app.storage.errors import NotFound as NotFound      # re-exported: the UI imports errors from services only
+# re-exported: presentation layers (UI, API) import errors from services only
+from app.storage.errors import DeadlineIdConflict as DeadlineIdConflict
+from app.storage.errors import DocumentIdConflict as DocumentIdConflict
+from app.storage.errors import NotFound as NotFound
 
 
 class ServiceError(Exception):
@@ -28,6 +31,11 @@ class UnknownRoute(ServiceError):
 
 class ReviewRejected(ServiceError):
     """A review save was refused before anything was written (bad row, unknown document, no reviewer)."""
+
+
+class StaleGrid(ServiceError):
+    """A review save was built on an out-of-date grid: the stored records changed since the caller read them. Nothing was
+    written; the caller must reload the grid and redo its edits."""
 
 
 class ExtractionFailed(ServiceError):

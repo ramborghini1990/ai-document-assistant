@@ -12,7 +12,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from app.domain.models import DocumentRef
 from app.rag.chunker import split_text_into_chunks
 from app.services.context import ServiceContext
-from app.services.errors import AmbiguousDocumentNames, UnreadableDocument
+from app.services.errors import AmbiguousDocumentNames, NoDocuments, UnreadableDocument
 from app.services.results import IngestResult
 from app.storage.errors import NotFound
 from app.storage.protocols import StoredDocument
@@ -118,10 +118,25 @@ def list_workspace(ctx: ServiceContext, document_ids: Sequence[str]) -> List[Doc
     return out
 
 
+def list_tenant_documents(ctx: ServiceContext) -> List[StoredDocument]:
+    """Every live document of the tenant (cheap: no page text, no index call). The only tenant-wide listing: every
+    other use-case takes an explicit id list, and an adapter decides how the caller names its documents."""
+    return list(ctx.repos.documents.list_documents(tenant_id=ctx.tenant_id))
+
+
 def live_documents(ctx: ServiceContext, document_ids: Sequence[str]) -> List[StoredDocument]:
     """Stored rows of the live documents among `document_ids` (cheap: no page text, no index call)."""
     found = (ctx.repos.documents.get(i, tenant_id=ctx.tenant_id) for i in document_ids)
     return [d for d in found if d is not None]
+
+
+def require_live_documents(ctx: ServiceContext, document_ids: Sequence[str]) -> List[StoredDocument]:
+    """`live_documents`, but raises `NoDocuments` when none of the ids is a live document of the tenant (a removed or
+    foreign id counts as unknown). For callers that must answer "nothing there" instead of an empty result."""
+    docs = live_documents(ctx, document_ids)
+    if not docs:
+        raise NoDocuments("Nessun documento attivo tra quelli indicati.")
+    return docs
 
 
 def _unique_names(pairs: Sequence[Tuple[str, str]]) -> Dict[str, str]:

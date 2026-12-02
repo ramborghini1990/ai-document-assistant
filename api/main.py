@@ -1,0 +1,58 @@
+"""Application factory. `uvicorn api.main:app` serves it.
+
+Importing this module builds nothing heavy: the `ServiceContext` (repositories, model and vector adapters) is created on
+the first request that needs it, and the SDK-backed adapters import their SDK lazily (ADR 0001, Prep Step 5).
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Callable, Optional
+
+from fastapi import FastAPI
+
+from api.errors import install_error_handlers
+from api.limits import UploadSizeLimitMiddleware
+from api.routers import (alerts, catalog, chat, dashboard, deadlines, documents, extraction, health, profile, reports,
+                         review, routing)
+from app.logging_config import configure_logging
+from app.services.bootstrap import build_default_context, ensure_schema
+from app.services.context import ServiceContext
+
+logger = logging.getLogger(__name__)
+
+API_PREFIX = "/v1"
+
+
+def create_app(context_factory: Optional[Callable[[], ServiceContext]] = None) -> FastAPI:
+    """`context_factory` builds the process-wide base context (tests inject fakes; the default wires the real
+    repositories and adapters). The per-request tenant and reviewer are applied on top of it by `api.deps`."""
+    factory = context_factory or build_default_context
+    lock = threading.Lock()
+    cache: list[ServiceContext] = []
+
+    def base_context() -> ServiceContext:
+        with lock:
+            if not cache:
+                cache.append(factory())
+            return cache[0]
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        configure_logging()                                # idempotent: one stderr handler on the "app" logger
+        ensure_schema()                                    # idempotent; also stamps legacy rows with the default tenant
+        yield
+
+    app = FastAPI(title="Document Intelligence & Compliance Platform API", version="1", lifespan=lifespan)
+    app.state.base_context = base_context
+    install_error_handlers(app)
+    app.add_middleware(UploadSizeLimitMiddleware, path=f"{API_PREFIX}/documents")
+    app.include_router(health.router)
+    for module in (catalog, documents, routing, extraction, review, reports, deadlines, dashboard, alerts, chat,
+                   profile):
+        app.include_router(module.router, prefix=API_PREFIX)
+    return app
+
+
+app = create_app()

@@ -145,6 +145,18 @@ def create_user() -> str:
     return user_id
 
 
+def ensure_user(user_id: str) -> None:
+    """Register a caller-supplied user id (API); idempotent. `create_user` stays the generator of anonymous ids."""
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("user_id must be a non-empty string.")
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT OR IGNORE INTO users (id) VALUES (?);", (user_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def create_document(user_id: str, filename: str, document_id: Optional[str] = None) -> str:
     """Register an upload. `filename` is a display name; the returned id is the document's identity.
 
@@ -173,6 +185,16 @@ def create_conversation(user_id: str, document_id: Optional[str] = None) -> str:
     conn.commit()
     conn.close()
     return conv_id
+
+
+def get_conversation_owner(conversation_id: str) -> Optional[str]:
+    """The user id that owns the conversation, or None when it does not exist."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT user_id FROM conversations WHERE id = ?;", (conversation_id,)).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else str(row["user_id"])
 
 
 def save_message(conversation_id: str, role: str, content: str) -> str:
