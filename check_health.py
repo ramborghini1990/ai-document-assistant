@@ -99,7 +99,7 @@ def run_test_suite() -> bool:
 
 
 def run_typing_gate() -> bool:
-    print("[4/4] Enforcing strict typing (mypy: app/extraction, app/alerts, app/reporting/analytics.py)...")
+    print("[4/4] Enforcing strict typing (mypy: app/domain, app/extraction, app/alerts, app/reporting/analytics.py)...")
     res = subprocess.run(
         [sys.executable, "-m", "mypy"],  # targets and strictness come from pyproject.toml
         cwd=str(ROOT_DIR), capture_output=True, text=True,

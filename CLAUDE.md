@@ -9,9 +9,10 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 216 tests green / mypy strict clean (4 gate steps).
-- Active phase: **Phase 2 prep** (see `docs/adr/0001-phase2-service-layer.md`). Prep Step 1 done
-  (pinned deps, strict mypy gate, logging instead of print); next: service-layer extraction.
+  1 fallback / 268 tests green / mypy strict clean (4 gate steps).
+- Active phase: **Phase 2 prep** (see `docs/adr/0001-phase2-service-layer.md`). Prep Steps 1-2 done
+  (pinned deps, strict mypy gate, logging instead of print; typed models in `app/domain/models.py`,
+  no caller yet); next: storage Protocols and service-layer extraction.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.
@@ -33,6 +34,7 @@
 app/ui/  api/  worker/          presentation & transport  → may import services only
 app/services/                   use-cases                 → domain + storage + providers
 app/extraction/ app/alerts/ app/reporting/ app/rag/      domain (pure)
+app/domain/                     typed models (frozen dataclasses, stdlib only, import nothing from app/)
 app/storage/                    repositories (SQLite now, Postgres later)
 app/ai/providers/               model access (the ONLY place a model SDK/HTTP client is imported)
 schemas/*.json                  domain configuration (fields, routing, alerts, layout, analytics)

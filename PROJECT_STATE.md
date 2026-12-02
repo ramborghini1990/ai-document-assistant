@@ -4,10 +4,18 @@
 - **Current Milestone:** Step 8.5 Completed (Architectural Hardening & Governance, Derived Dates, Chat Structured Context) 🟢
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 216/216 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 268/268 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Prep Step 2: typed domain models
+- New `app/domain/models.py` (stdlib only): `FieldStatus(str, Enum)` with the five contract statuses, and frozen dataclasses `FieldValue`, `Record`, `ExtractionResult`, `DocumentRef`. Each has `to_dict()` / `from_dict()` that round-trip today's dict shapes unchanged.
+- `from_dict` is strict: an unknown status or key, a missing key or a wrong type raises `ValueError` naming `Class.key`; nothing is coerced. Keys some producers omit (`record_key`, `errors`, `processed_documents`, `tenant_id`) are omitted again on output; `total_records` is derived from `len(records)`.
+- `DocumentRef` mirrors the `st.session_state.indexed_documents` entry (`id`, `chunks`, `pages`, `status`); the filename is passed separately as `DocumentRef.from_dict(name, data)`. It has an optional `tenant_id`; tenancy in config and tables is left for the `app/storage/` step.
+- `pyproject.toml`: `app/domain` added to the strict mypy targets; `check_health.py` step 4/4 label updated (mypy clean on 18 source files).
+- New `tests/test_domain_models.py` (52 offline tests): model unit tests, characterization against the real producers (`normalize_field`, `extract_structured_data`, `extract_for_documents`, `run_batch_extraction`, `merge_result`, `collect_payload`, `dataframe_to_records`) and a stdlib-only import guard. Suite: 268 passed (was 216).
+- Not changed: no existing module imports `app.domain` yet; extraction code and public signatures are untouched.
 
 ### 2026-12-02 — Prep Step 1: reproducible environment, strict mypy gate, structured logging
 - `requirements.txt` now holds only the direct runtime dependencies, each pinned (`streamlit==1.64.0`, the version the suite runs on); duplicates removed. `requirements-dev.txt` adds pinned `pytest`, `mypy`, `ruff` and the `types-python-dateutil` / `pandas-stubs` stubs.
