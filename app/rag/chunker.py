@@ -1,5 +1,5 @@
 import uuid
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.config import RAG_CHUNK_SIZE, RAG_CHUNK_OVERLAP
 
 
@@ -8,12 +8,18 @@ def split_text_into_chunks(
     document_name: str,
     chunk_size: int = RAG_CHUNK_SIZE,
     chunk_overlap: int = RAG_CHUNK_OVERLAP,
+    document_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
-    تقسیم صفحات سند به قطعات کوچک‌تر (Chunks) بر اساس تنظیمات مرکزی.
+    Split document pages into chunks using the central settings.
+
+    `document_id` (optional) is the identity of the upload and is stamped on every chunk; `document_name`
+    stays a display name only. Without it the chunk shape is exactly the legacy one.
     """
     if chunk_size <= chunk_overlap:
         raise ValueError("chunk_size must be strictly greater than chunk_overlap.")
+    if document_id is not None and not document_id.strip():
+        raise ValueError("document_id must be a non-empty string when given.")
 
     chunks = []
     step = chunk_size - chunk_overlap
@@ -50,5 +56,9 @@ def split_text_into_chunks(
                 })
 
             start += step
+
+    if document_id is not None:
+        for chunk in chunks:
+            chunk["document_id"] = document_id
 
     return chunks

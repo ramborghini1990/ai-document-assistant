@@ -145,8 +145,15 @@ def create_user() -> str:
     return user_id
 
 
-def create_document(user_id: str, filename: str) -> str:
-    doc_id = str(uuid.uuid4())
+def create_document(user_id: str, filename: str, document_id: Optional[str] = None) -> str:
+    """Register an upload. `filename` is a display name; the returned id is the document's identity.
+
+    Pass `document_id` when it was already generated (it is stamped on the chunks before they are stored);
+    otherwise a fresh uuid4 is made. Two uploads with the same file name always get two different ids.
+    """
+    if document_id is not None and not document_id.strip():
+        raise ValueError("document_id must be a non-empty string when given.")
+    doc_id = document_id if document_id is not None else str(uuid.uuid4())
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("INSERT INTO documents (id, user_id, filename) VALUES (?, ?, ?);", (doc_id, user_id, filename))

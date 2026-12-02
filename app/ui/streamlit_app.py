@@ -1,5 +1,6 @@
 import html
 import sys
+import uuid
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -60,9 +61,8 @@ from app.rag.loader import load_document_content
 from app.rag.chunker import split_text_into_chunks
 from app.rag.embeddings import get_batch_embeddings
 from app.rag.vectorstore import (
-    store_chunks_in_chromadb, 
-    remove_document_from_chromadb, 
-    clear_chroma_collection
+    store_chunks_in_chromadb,
+    remove_document_from_chromadb,
 )
 from app.rag.retriever import retrieve_relevant_chunks
 
@@ -130,8 +130,15 @@ def reset_conversation():
     st.session_state.conversation_id = create_conversation(st.session_state.user_id)
 
 
+def _doc_ids(docs: Dict[str, Any]) -> Dict[str, str]:
+    """display name -> upload id for the session's documents (names are unique inside one session)."""
+    return {name: meta["id"] for name, meta in docs.items()}
+
+
 def _reset_vector_index_callback():
-    clear_chroma_collection()
+    # the index is shared with other sessions: remove only this session's uploads, by id, never the whole collection
+    for meta in st.session_state.indexed_documents.values():
+        remove_document_from_chromadb(document_id=meta["id"])
     st.session_state.indexed_documents.clear()
     reset_conversation()
     st.session_state.extracted_data.clear()
@@ -143,11 +150,12 @@ def _reset_vector_index_callback():
 def remove_single_document(doc_name: str) -> None:
     """Rimuove in modo pulito e sicuro un documento da ChromaDB, stato sessione, scadenze ed estrazioni."""
     ss = st.session_state
-    remove_document_from_chromadb(doc_name)
-    ss.indexed_documents.pop(doc_name, None)
+    meta = ss.indexed_documents.pop(doc_name, None)
+    if meta:  # chunks and deadlines are removed by upload id only: a same-named file of another user stays intact
+        remove_document_from_chromadb(document_id=meta["id"])
+        deactivate_deadlines_for_document(doc_name, document_id=meta["id"])
     ss.processing_errors.pop(doc_name, None)
     evict_document(ss.extracted_data, ss.reviewed_data, ss.editor_version, doc_name)
-    deactivate_deadlines_for_document(doc_name)
     for k in ("routing_plan", "routing_overrides", "routed_to"):
         if k in ss and isinstance(ss[k], dict):
             ss[k].pop(doc_name, None)
@@ -167,7 +175,8 @@ def process_single_document(file, on_step=None) -> int:
     for p in pages:
         p["document_name"] = file.name
 
-    chunks = split_text_into_chunks(pages, file.name)
+    document_id = str(uuid.uuid4())  # identity of this upload; the file name is a display name only
+    chunks = split_text_into_chunks(pages, file.name, document_id=document_id)
     if not chunks:
         raise ValueError("Il documento non ha prodotto chunk validi.")
 
@@ -176,9 +185,8 @@ def process_single_document(file, on_step=None) -> int:
     embeddings = get_batch_embeddings(chunk_texts)
 
     step(0.85, f"{len(chunks)} segmenti - salvataggio nell'indice")
-    remove_document_from_chromadb(file.name, collection_name="document_chunks")
     store_chunks_in_chromadb(chunks, embeddings, collection_name="document_chunks")
-    doc_id = create_document(st.session_state.user_id, file.name)
+    doc_id = create_document(st.session_state.user_id, file.name, document_id=document_id)
 
     st.session_state.indexed_documents[file.name] = {
         "id": doc_id,
@@ -328,7 +336,8 @@ def render_platform_pipeline(preferred_module: str) -> None:
                             if err:
                                 failures[doc] = err
 
-                        results = run_batch_extraction(tasks, pages_by_doc, max_workers=3, on_progress=on_progress)
+                        results = run_batch_extraction(tasks, pages_by_doc, max_workers=3, on_progress=on_progress,
+                                                       doc_ids=_doc_ids(docs))
                         apply_results(ss.extracted_data, ss.reviewed_data, ss.editor_version, ss.routed_to, results)
                         status.update(label=f"Estrazione completata ({len(tasks) - len(failures)}/{len(tasks)} OK)",
                                       state="complete" if not failures else "error", expanded=bool(failures))
@@ -336,7 +345,8 @@ def render_platform_pipeline(preferred_module: str) -> None:
                     st.info("Nessun documento nuovo da analizzare.")
 
             show_pipeline_stage(stage_bar, stage_caption, 1)                      # 40% - checks & deadline sync
-            n_dl = sync_deadlines_to_db(collect_payload(ss.extracted_data, ss.reviewed_data), docs.keys())
+            n_dl = sync_deadlines_to_db(collect_payload(ss.extracted_data, ss.reviewed_data), docs.keys(),
+                                        active_doc_ids=_doc_ids(docs).values())
             show_pipeline_stage(stage_bar, stage_caption, 2)                      # 70% - Excel + trend charts
             _build_platform_report(labels, effective)
             show_pipeline_stage(stage_bar, stage_caption, 3)                      # 90% - Word report
@@ -642,7 +652,7 @@ def render_ui():
                     try:
                         payload = collect_payload(ss.get("extracted_data", {}), ss.get("reviewed_data", {}))
                         chat_ctx = build_chat_structured_context(payload, ss.indexed_documents)
-                        chunks = retrieve_relevant_chunks(query=query, collection_name="document_chunks", top_k=RAG_TOP_K, document_names=list(ss.indexed_documents))
+                        chunks = retrieve_relevant_chunks(query=query, collection_name="document_chunks", top_k=RAG_TOP_K, document_ids=list(_doc_ids(ss.indexed_documents).values()))
                         answer = generate_answer(build_rag_prompt(query, chunks, structured_context=chat_ctx.text, domain_guidelines=chat_ctx.guidelines))
                         save_message(ss.conversation_id, "user", query)
                         save_message(ss.conversation_id, "assistant", answer)
@@ -690,7 +700,8 @@ def render_ui():
                                            else "normalizzazione e calcoli deterministici completati")
                     bar.progress(pct / 100, text=batch_message("Estrazione", done, total, pct, detail))
 
-                result = extract_for_documents(pages_map, schema_name, module_id=mid, on_progress=on_extract_progress)
+                result = extract_for_documents(pages_map, schema_name, module_id=mid, on_progress=on_extract_progress,
+                                               document_ids=_doc_ids(chosen))
                 bar.progress(0.95, text="Consolidamento dei record e validazione dello schema (95%)…")
                 done = [d for d in pages_map if d not in result.get("errors", {})]
                 existing = ss.extracted_data.get(mid, {}).get(schema_name)
@@ -749,7 +760,8 @@ def render_ui():
         c_sync, c_sim = st.columns(2, gap="large")
         with c_sync:
             if st.button("Sincronizza scadenze dai record", icon=":material/sync:", use_container_width=True):
-                count = sync_deadlines_to_db(collect_payload(ss.extracted_data, ss.reviewed_data), ss.indexed_documents.keys())
+                count = sync_deadlines_to_db(collect_payload(ss.extracted_data, ss.reviewed_data), ss.indexed_documents.keys(),
+                                             active_doc_ids=_doc_ids(ss.indexed_documents).values())
                 st.success(f"Scadenze sincronizzate: {count}")
                 st.rerun()
         with c_sim:

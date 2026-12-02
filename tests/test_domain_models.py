@@ -167,6 +167,24 @@ def test_record_round_trips_with_and_without_record_key():
 
 
 @pytest.mark.offline
+def test_record_source_document_id_round_trips_and_is_never_invented():
+    with_id = _record_dict(source_document_id="3f2c9a54-7a1e-4d2b-9c0e-5b6f1a2d3e4f")
+    assert Record.from_dict(with_id).to_dict() == with_id
+    assert Record.from_dict(with_id).source_document_id == with_id["source_document_id"]
+
+    legacy = _record_dict()                                     # extracted before Prep Step 3
+    out = Record.from_dict(legacy).to_dict()
+    assert out == legacy and "source_document_id" not in out    # no id is invented from the name
+
+
+@pytest.mark.offline
+def test_record_rejects_non_string_source_document_id():
+    for bad in (7, ["x"], b"x"):
+        with pytest.raises(ValueError, match="Record.source_document_id"):
+            Record.from_dict(_record_dict(source_document_id=bad))
+
+
+@pytest.mark.offline
 def test_record_round_trips_none_source_page():
     d = _record_dict(source_page=None, source_document="manual")
     del d["record_key"]                                        # the shape dataframe_to_records gives a new row

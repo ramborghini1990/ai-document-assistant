@@ -1,6 +1,6 @@
 import logging
 import os
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import chromadb
 
 logger = logging.getLogger(__name__)
@@ -47,14 +47,16 @@ def store_chunks_in_chromadb(
 
     ids = [chunk["chunk_id"] for chunk in chunks]
     documents = [chunk["text"] for chunk in chunks]
-    metadatas = [
-        {
+    metadatas: List[Dict[str, Any]] = []
+    for chunk in chunks:
+        meta: Dict[str, Any] = {
             "document_name": chunk.get("document_name", "unknown"),
             "page_number": int(chunk.get("page_number", 0)),
             "char_length": int(chunk.get("char_length", len(chunk["text"])))
         }
-        for chunk in chunks
-    ]
+        if chunk.get("document_id"):          # identity of the upload; absent on legacy chunks
+            meta["document_id"] = chunk["document_id"]
+        metadatas.append(meta)
 
     collection.upsert(
         ids=ids,
@@ -66,13 +68,33 @@ def store_chunks_in_chromadb(
     return len(ids)
 
 
-def remove_document_from_chromadb(document_name: str, collection_name: str = "document_chunks") -> None:
-    """حذف خودکار تمامی چانک‌های متعلق به یک سند مشخص از ChromaDB."""
+def remove_document_from_chromadb(
+    document_name: Optional[str] = None,
+    collection_name: str = "document_chunks",
+    *,
+    document_id: Optional[str] = None,
+) -> None:
+    """Delete the chunks of one document from ChromaDB.
+
+    With `document_id` the delete is strictly by id: another upload with the same file name is never
+    touched, and a failure never falls back to the name. Without it the legacy by-name delete runs, which
+    removes every chunk carrying that display name. At least one of the two must be a non-empty string.
+    """
+    if document_id is not None:
+        if not document_id.strip():
+            raise ValueError("remove_document_from_chromadb needs a non-empty document_name or document_id")
+        where: Dict[str, Any] = {"document_id": document_id}
+        context = f"document_id={document_id}"
+    elif document_name is not None and document_name.strip():
+        where = {"document_name": document_name}
+        context = f"document={document_name}"
+    else:
+        raise ValueError("remove_document_from_chromadb needs a non-empty document_name or document_id")
     try:
         collection = get_or_create_collection(collection_name)
-        collection.delete(where={"document_name": document_name})
+        collection.delete(where=where)
     except Exception as e:
-        logger.warning("chroma_delete_failed document=%s error=%s", document_name, e)
+        logger.warning("chroma_delete_failed %s error=%s", context, e)
 
 
 def clear_chroma_collection(collection_name: str = "document_chunks") -> None:

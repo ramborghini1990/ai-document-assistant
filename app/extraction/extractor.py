@@ -138,7 +138,12 @@ DOCUMENT CONTEXT:
 
 
 def extract_structured_data(pages: List[Dict[str, Any]], schema_name: str = "scadenziario",
-                            module_id: Optional[str] = None, source_document: str = "") -> Dict[str, Any]:
+                            module_id: Optional[str] = None, source_document: str = "",
+                            source_document_id: Optional[str] = None) -> Dict[str, Any]:
+    """Extract the records of one document. `source_document` is the display name; the optional
+    `source_document_id` is the identity of the upload and is stamped on every record (never invented)."""
+    if source_document_id is not None and not source_document_id.strip():
+        raise ValueError("source_document_id must be a non-empty string when given.")
     schema = resolve_schema(schema_name, module_id)
     module = get_module(schema.module_id)
     base = {"schema": schema.name, "module_id": module.module_id}
@@ -176,30 +181,43 @@ def extract_structured_data(pages: List[Dict[str, Any]], schema_name: str = "sca
         # Stable identity of the record inside this document, independent of its field values:
         # page + position among the records the model returned for that page. Review edits keep it.
         per_page[page] = per_page.get(page, 0) + 1
-        records.append({
+        record: Dict[str, Any] = {
             "source_document": source_document,
             "source_page": page,
             "record_key": f"p{page}-r{per_page[page]}",
             "fields": fields,
             "warnings": warnings
-        })
+        }
+        if source_document_id is not None:
+            record["source_document_id"] = source_document_id
+        records.append(record)
 
     return {**base, "total_records": len(records), "records": records}
 
 
 def extract_for_documents(pages_by_document: Dict[str, List[Dict[str, Any]]], schema_name: str,
                           module_id: Optional[str] = None,
-                          on_progress: Optional[Callable[[int, int, str, Optional[str]], None]] = None) -> Dict[str, Any]:
+                          on_progress: Optional[Callable[[int, int, str, Optional[str]], None]] = None,
+                          document_ids: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """One call per document: keeps page numbers unambiguous; one failing file never stops the batch.
 
     `on_progress(done, total, document, error_or_None)` (optional) is called after each document, from the calling thread.
+    `document_ids` (optional) maps each display name to its upload id; when given it must cover every document.
     """
+    if document_ids is not None:
+        missing = [d for d in pages_by_document if d not in document_ids]
+        if missing:
+            raise ValueError(f"document_ids is missing an id for: {', '.join(missing)}")
     merged: Dict[str, Any] = {"schema": schema_name, "module_id": module_id, "records": [], "errors": {}}
     total = len(pages_by_document)
     for done, (doc_name, pages) in enumerate(pages_by_document.items(), start=1):
         err: Optional[str] = None
         try:
-            res = extract_structured_data(pages, schema_name, module_id, source_document=doc_name)
+            if document_ids is None:
+                res = extract_structured_data(pages, schema_name, module_id, source_document=doc_name)
+            else:
+                res = extract_structured_data(pages, schema_name, module_id, source_document=doc_name,
+                                              source_document_id=document_ids[doc_name])
             merged["module_id"] = res["module_id"]
             merged["records"].extend(res["records"])
         except Exception as e:

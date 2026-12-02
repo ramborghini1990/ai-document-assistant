@@ -4,10 +4,18 @@
 - **Current Milestone:** Step 8.5 Completed (Architectural Hardening & Governance, Derived Dates, Chat Structured Context) 🟢
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 268/268 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 335/335 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
 ---
 
 ## Completed Milestones:
+
+### 2026-12-02 — Prep Step 3: per-document UUID identity (document_id)
+- Each upload gets a fresh uuid4 `document_id` (`process_single_document` in `app/ui/streamlit_app.py`, `create_document(document_id=)` in `app/database/database.py`). It is stamped on chunk metadata (`app/rag/chunker.py`, `app/rag/vectorstore.py`) and on records as `source_document_id` (`app/extraction/extractor.py`, `app/extraction/pipeline.py` `doc_ids=`, `app/extraction/review.py`, `Record` in `app/domain/models.py`). `source_document` stays a display name; every new parameter is an optional keyword.
+- Chroma removal and retrieval are id-scoped: `remove_document_from_chromadb(document_id=)` and `retrieve_relevant_chunks(document_ids=)` never fall back to the file name, and an empty id list returns nothing. The UI no longer deletes by name before indexing, and the index reset removes only the session's uploads instead of calling `clear_chroma_collection`.
+- `deadlines.source_document_id`: additive nullable column and index, migrated in `ensure_alert_tables` (`app/alerts/store.py`). Deadline ids for records that carry an upload id use new key spaces (`rkd|`, `did|`) in `app/alerts/deadlines.py`; records without one keep their legacy ids, pinned by tests. `deactivate_deadlines_for_document(document_id=)`, `deactivate_missing_deadlines(document_ids=)` and `sync_deadlines_to_db(active_doc_ids=)` touch only the given uploads. Rows stored before this step are not backfilled.
+- Review grid: a row added by hand inherits the upload id only when its name maps to exactly one id among the original records (`dataframe_to_records`); otherwise it gets none.
+- `docs/adr/0001-phase2-service-layer.md` records the decision: re-uploading a file creates a new id and new deadline ids, so alert history does not carry over. It also lists the UI layering debt and the global operations kept until the `tenant_id` step (`deactivate_all_deadlines`, `deactivate_all_recipients`, alerts CLI).
+- New tests: `tests/test_document_identity.py`, `tests/test_deadline_document_id.py`, `tests/test_document_identity_ui.py`, plus cases in `tests/test_domain_models.py` and `tests/test_database.py`. Suite: 335 passed (was 268); mypy strict clean on 18 source files.
 
 ### 2026-12-02 — Prep Step 2: typed domain models
 - New `app/domain/models.py` (stdlib only): `FieldStatus(str, Enum)` with the five contract statuses, and frozen dataclasses `FieldValue`, `Record`, `ExtractionResult`, `DocumentRef`. Each has `to_dict()` / `from_dict()` that round-trip today's dict shapes unchanged.

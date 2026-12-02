@@ -10,15 +10,26 @@ def retrieve_relevant_chunks(
     query: str,
     collection_name: str = "document_chunks",
     top_k: int = 4,
-    document_names: Optional[List[str]] = None
+    document_names: Optional[List[str]] = None,
+    document_ids: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    بازیابی معنایی مرتبط‌ترین چانک‌ها با امکان فیلتر کردن دقیق روی اسناد سشن فعال.
-    فیلدهای page_number و document_name هم در سطح ریشه دیکشنری و هم درون metadata
-    قرار داده می‌شوند تا سازگاری کامل حفظ شود.
+    Semantic retrieval of the most relevant chunks, optionally restricted to the session's documents.
+    `page_number` and `document_name` are exposed both at the root of each result and inside `metadata`.
+
+    `document_ids` is the safe scope: file names are not unique across users sharing the index. An explicit
+    empty list means "no documents" and returns [] (it never widens to the whole collection). It cannot be
+    combined with `document_names`. `document_names` is the legacy filter and matches by display name.
     """
     if not query or not query.strip():
         raise ValueError("Retrieval query cannot be empty.")
+    if document_ids is not None:
+        if document_names:
+            raise ValueError("Pass either document_names or document_ids, not both.")
+        if any(not isinstance(i, str) or not i.strip() for i in document_ids):
+            raise ValueError("document_ids must contain only non-empty strings.")
+        if not document_ids:
+            return []
 
     collection = get_chroma_collection(collection_name)
     total_count = collection.count()
@@ -27,9 +38,14 @@ def retrieve_relevant_chunks(
 
     query_embedding = get_batch_embeddings([query])[0]
 
-    # ایجاد فیلتر بر اساس نام اسناد فعال (در صورت مشخص بودن)
+    # build the metadata filter from the active documents (when given)
     where_filter = None
-    if document_names:
+    if document_ids:
+        if len(document_ids) == 1:
+            where_filter = {"document_id": document_ids[0]}
+        else:
+            where_filter = {"document_id": {"$in": list(document_ids)}}
+    elif document_names:
         if len(document_names) == 1:
             where_filter = {"document_name": document_names[0]}
         else:
@@ -59,12 +75,15 @@ def retrieve_relevant_chunks(
             page_num = safe_meta.get("page_number", "N/A")
             doc_name = safe_meta.get("document_name", "unknown")
 
-            retrieved_chunks.append({
+            item = {
                 "text": doc_text,
                 "metadata": safe_meta,
                 "page_number": page_num,
                 "document_name": doc_name,
                 "distance": dist
-            })
+            }
+            if safe_meta.get("document_id"):      # not invented for legacy chunks
+                item["document_id"] = safe_meta["document_id"]
+            retrieved_chunks.append(item)
 
     return retrieved_chunks

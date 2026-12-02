@@ -3,7 +3,7 @@ Review round-trip engine:
 records -> DataFrame (st.data_editor) -> records (with deterministic re-normalization).
 Ensures user manual edits persist into export payloads without hallucination.
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 import pandas as pd
 from app.extraction.extractor import finalize_record, normalize_field
 from app.extraction.registry import SchemaDef
@@ -40,10 +40,29 @@ def _cell_text(cell: Any) -> str:
     return str(cell).strip()
 
 
+def _upload_ids_by_name(original: List[Dict[str, Any]]) -> Dict[str, Set[Optional[str]]]:
+    """display name -> the set of upload ids carried by the original records of that name (None = no id)."""
+    out: Dict[str, Set[Optional[str]]] = {}
+    for rec in original:
+        name = rec.get("source_document")
+        if not isinstance(name, str) or not name:
+            continue
+        rid = rec.get("source_document_id")
+        out.setdefault(name, set()).add(rid if isinstance(rid, str) and rid.strip() else None)
+    return out
+
+
 def dataframe_to_records(df: pd.DataFrame, original: List[Dict[str, Any]], schema: SchemaDef) -> List[Dict[str, Any]]:
     """
-    تبدیل خروجی ویرایش‌شده دیتافریم به رکوردهای معتبر با نرمال‌سازی مجدد و محاسبه مجدد فیلدهای مشتق‌شده.
+    Convert the edited DataFrame back into valid records, re-normalizing every cell and recomputing
+    the derived fields.
+
+    A row added by hand (no original behind it) that names one of the original documents inherits that
+    document's `source_document_id`, so its deadline is removed together with the document. The id is
+    inherited only when the name maps to exactly one upload id; otherwise (unknown name, legacy records
+    without an id, or several ids) the row gets no id: the name is never used to guess one.
     """
+    ids_by_name = _upload_ids_by_name(original)
     out = []
     for _, row in df.iterrows():
         rid = _cell_text(row.get("_rid"))
@@ -54,15 +73,15 @@ def dataframe_to_records(df: pd.DataFrame, original: List[Dict[str, Any]], schem
         for n, fdef in schema.fields.items():
             text = _cell_text(row.get(n))
             prev = ((orig or {}).get("fields") or {}).get(n)
-            
-            # اگر سلول تغییر نکرده باشد، وضعیت و مقدار خام قبلی حفظ می‌شود
+
+            # an unchanged cell keeps its previous status and raw value
             if prev is not None and text == _display(prev):
                 fields[n] = dict(prev)
             else:
-                # در صورت ویرایش دستی، وضعیت فیلد به EDITED ارتقا می‌یابد
+                # a manual edit promotes the field status to EDITED
                 fields[n] = normalize_field(fdef, text or None, ok_status="EDITED")
 
-        # محاسبه مجدد قطعی فرمول‌ها (مثل L/100km) و اخطارهای فیلدهای اجباری
+        # deterministic recomputation of formulas (e.g. L/100km) and required-field warnings
         warnings = finalize_record(schema, fields)
         page = (orig or {}).get("source_page")
         src_doc = (orig or {}).get("source_document") or _cell_text(row.get("source_document")) or "manual"
@@ -77,5 +96,13 @@ def dataframe_to_records(df: pd.DataFrame, original: List[Dict[str, Any]], schem
         record_key = (orig or {}).get("record_key")
         if record_key:
             rec_out["record_key"] = record_key
+        # same for the upload identity: without it a reviewed record would fall back to name-based deadline ids
+        source_document_id = (orig or {}).get("source_document_id")
+        if not source_document_id and orig is None:
+            known = ids_by_name.get(src_doc, set())
+            if len(known) == 1:
+                source_document_id = next(iter(known))       # None when that single entry is a legacy record
+        if source_document_id:
+            rec_out["source_document_id"] = source_document_id
         out.append(rec_out)
     return out

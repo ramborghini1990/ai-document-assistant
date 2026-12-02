@@ -1,25 +1,39 @@
 """Extracts actionable deadlines from reviewed records and schemas."""
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from app.extraction.registry import resolve_schema, SchemaDef
 
 NAMESPACE_DEADLINE = uuid.uuid5(uuid.NAMESPACE_DNS, "ai-document-assistant.deadlines")
 
 
-def make_deadline_id(module_id: str, schema_name: str, doc: str, page: int, field_name: str, desc: str) -> str:
-    """تولید شناسه قطعی و یکتا (UUID5) بر اساس مشخصات سررسید."""
-    key = f"{module_id}|{schema_name}|{doc}|{page}|{field_name}|{desc}"
+def make_deadline_id(module_id: str, schema_name: str, doc: str, page: int, field_name: str, desc: str,
+                     document_id: Optional[str] = None) -> str:
+    """Deterministic unique id (UUID5) of a deadline.
+
+    With `document_id` the id is scoped to that upload and the display name `doc` is NOT part of the key,
+    so two uploads with the same file name never share a deadline. The 'did' prefix keeps this key space
+    disjoint from the legacy name-based keys, which are unchanged when `document_id` is None.
+    """
+    if document_id:
+        key = f"did|{module_id}|{schema_name}|{document_id}|{page}|{field_name}|{desc}"
+    else:
+        key = f"{module_id}|{schema_name}|{doc}|{page}|{field_name}|{desc}"
     return str(uuid.uuid5(NAMESPACE_DEADLINE, key))
 
 
-def make_record_deadline_id(module_id: str, schema_name: str, doc: str, record_key: str, field_name: str) -> str:
+def make_record_deadline_id(module_id: str, schema_name: str, doc: str, record_key: str, field_name: str,
+                            document_id: Optional[str] = None) -> str:
     """
     Stable deadline id for records that carry a `record_key` (assigned once at extraction time).
     It does NOT depend on any field value, so correcting a label field (supplier, employee name...) or the
     description during review keeps the same id and the alert_log de-duplication history.
-    The 'rk' prefix keeps this key space disjoint from the legacy `make_deadline_id` keys.
+    The 'rk' prefix keeps this key space disjoint from the legacy `make_deadline_id` keys; with `document_id`
+    the key uses the 'rkd' prefix and the upload id instead of the display name `doc`.
     """
-    key = f"rk|{module_id}|{schema_name}|{doc}|{record_key}|{field_name}"
+    if document_id:
+        key = f"rkd|{module_id}|{schema_name}|{document_id}|{record_key}|{field_name}"
+    else:
+        key = f"rk|{module_id}|{schema_name}|{doc}|{record_key}|{field_name}"
     return str(uuid.uuid5(NAMESPACE_DEADLINE, key))
 
 
@@ -39,6 +53,8 @@ def extract_deadlines_from_records(
         src_doc = rec.get("source_document") or "-"
         src_page = rec.get("source_page") or 1
         fields = rec.get("fields", {})
+        raw_doc_id = rec.get("source_document_id")      # identity of the upload; absent on legacy records
+        doc_id: Optional[str] = raw_doc_id if isinstance(raw_doc_id, str) and raw_doc_id.strip() else None
 
         for fname, fdef in schema.fields.items():
             if not fdef.alert:
@@ -65,11 +81,11 @@ def extract_deadlines_from_records(
 
             record_key = rec.get("record_key")
             if record_key:
-                d_id = make_record_deadline_id(module_id, schema_name, src_doc, str(record_key), fname)
+                d_id = make_record_deadline_id(module_id, schema_name, src_doc, str(record_key), fname, doc_id)
             else:  # legacy records (extracted before record_key existed) and rows added by hand in review
-                d_id = make_deadline_id(module_id, schema_name, src_doc, src_page, fname, desc_text)
+                d_id = make_deadline_id(module_id, schema_name, src_doc, src_page, fname, desc_text, doc_id)
 
-            out.append({
+            deadline: Dict[str, Any] = {
                 "id": d_id,
                 "module_id": module_id,
                 "schema_name": schema_name,
@@ -79,6 +95,9 @@ def extract_deadlines_from_records(
                 "thresholds": thresholds,
                 "source_document": src_doc,
                 "source_page": src_page
-            })
+            }
+            if doc_id:
+                deadline["source_document_id"] = doc_id
+            out.append(deadline)
 
     return out

@@ -4,7 +4,7 @@ Domain models: frozen, typed mirrors of the dictionaries the platform already pa
 Prep Step 2 of ADR 0001. Nothing imports this module yet; it only has to round-trip today's shapes:
 
     FieldValue        {raw_value, normalized_value, status}
-    Record            {source_document, source_page, [record_key], fields, warnings}
+    Record            {source_document, source_page, [source_document_id], [record_key], fields, warnings}
     ExtractionResult  {schema, module_id, records, total_records, [errors], [processed_documents]}
     DocumentRef       the `st.session_state.indexed_documents[name]` entry {id, chunks, pages, status}
 
@@ -12,8 +12,8 @@ Rules (CLAUDE.md §5 and app/extraction/CLAUDE.md):
 - Pure stdlib. No Streamlit, FastAPI, model SDK or `app.*` import: this layer sits below services.
 - `from_dict` is strict and never guesses: an unknown status, unknown key, missing key or wrong type
   raises `ValueError` naming `Class.key`. Nothing is coerced ("3" is not 3).
-- Keys that some producers omit (`record_key`, `errors`, `processed_documents`, `tenant_id`) are `None`
-  here and omitted again by `to_dict()`, so a dict round-trips unchanged.
+- Keys that some producers omit (`record_key`, `source_document_id`, `errors`, `processed_documents`,
+  `tenant_id`) are `None` here and omitted again by `to_dict()`, so a dict round-trips unchanged.
 - `total_records` is derived from `len(records)` on write and never trusted on read.
 - The models check structure only. Semantic rules (a derivation never overwrites EXTRACTED/EDITED, an
   ambiguous value is UNCERTAIN) stay in the extraction code.
@@ -136,6 +136,7 @@ class Record:
     fields: Mapping[str, FieldValue]
     warnings: Tuple[str, ...] = ()
     record_key: Optional[str] = None
+    source_document_id: Optional[str] = None    # identity of the upload; `source_document` is display only
 
     def __post_init__(self) -> None:
         # frozen is shallow: copy the containers so neither the caller nor the output can alias them
@@ -144,6 +145,8 @@ class Record:
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"source_document": self.source_document, "source_page": self.source_page}
+        if self.source_document_id is not None:
+            out["source_document_id"] = self.source_document_id
         if self.record_key is not None:
             out["record_key"] = self.record_key
         out["fields"] = {name: fv.to_dict() for name, fv in self.fields.items()}
@@ -153,7 +156,7 @@ class Record:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Record:
         d = _check_keys("Record", data, ("source_document", "source_page", "fields", "warnings"),
-                        ("record_key",))
+                        ("record_key", "source_document_id"))
         raw_fields = d["fields"]
         if not isinstance(raw_fields, Mapping):
             raise ValueError(f"Record.fields: expected a mapping, got {type(raw_fields).__name__}")
@@ -170,6 +173,7 @@ class Record:
             fields=fields,
             warnings=_str_tuple("Record", "warnings", d["warnings"]),
             record_key=_opt_str("Record", "record_key", d.get("record_key")),
+            source_document_id=_opt_str("Record", "source_document_id", d.get("source_document_id")),
         )
 
 

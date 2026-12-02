@@ -125,11 +125,20 @@ def run_batch_extraction(
     max_workers: int = 3,
     on_progress: Optional[Callable[[int, int, str, str, Optional[str]], None]] = None,
     extract_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    doc_ids: Optional[Dict[str, str]] = None,
 ) -> Dict[Route, Dict[str, Any]]:
     """
     One extraction per (document, schema), run in a thread pool (Gemini calls are I/O bound).
     A failing document never stops the batch. Returns {(module_id, schema): result}.
+
+    `doc_ids` (optional) maps each display name to its upload id and is passed to `extract_fn` as
+    `source_document_id`; when given it must cover every task, checked before any extraction starts.
+    Without it `extract_fn` is called exactly as before.
     """
+    if doc_ids is not None:
+        missing = sorted({t[0] for t in tasks if t[0] not in doc_ids})
+        if missing:
+            raise ValueError(f"doc_ids is missing an id for: {', '.join(missing)}")
     if extract_fn is None:
         from app.extraction.extractor import extract_structured_data as default_extract_fn  # lazy: needs SDK
         extract_fn = default_extract_fn
@@ -141,7 +150,9 @@ def run_batch_extraction(
 
     def _one(task: Task) -> Dict[str, Any]:
         doc, mid, sname = task
-        return fn(pages_by_doc[doc], sname, module_id=mid, source_document=doc)
+        if doc_ids is None:
+            return fn(pages_by_doc[doc], sname, module_id=mid, source_document=doc)
+        return fn(pages_by_doc[doc], sname, module_id=mid, source_document=doc, source_document_id=doc_ids[doc])
 
     with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(tasks)))) as pool:
         futures = {pool.submit(_one, t): t for t in tasks}
@@ -226,8 +237,14 @@ def collect_errors(extracted: Dict[str, Any]) -> Dict[str, str]:
     return errs
 
 
-def sync_deadlines_to_db(payload: Dict[str, Any], active_docs: Iterable[str]) -> int:
-    """Make the alerts DB mirror the current records: upsert live deadlines, deactivate stale ones."""
+def sync_deadlines_to_db(payload: Dict[str, Any], active_docs: Iterable[str],
+                         active_doc_ids: Optional[Iterable[str]] = None) -> int:
+    """Make the alerts DB mirror the current records: upsert live deadlines, deactivate stale ones.
+
+    `active_doc_ids` (optional) are the upload ids of the session's documents. When given, stale deadlines are
+    deactivated per upload id only: a same-named document of another upload, and legacy rows without an id,
+    are never touched (an empty collection deactivates nothing). Without it the legacy by-name scope applies.
+    """
     from app.alerts.store import deactivate_missing_deadlines, upsert_deadline
     from app.reporting.platform_excel_exporter import build_deadlines_from_payload
 
@@ -235,6 +252,8 @@ def sync_deadlines_to_db(payload: Dict[str, Any], active_docs: Iterable[str]) ->
     deadlines = build_deadlines_from_payload(payload, set(docs))
     for d in deadlines:
         upsert_deadline(d["id"], d["module_id"], d["schema_name"], d["field_name"], d["description"],
-                        d["due_date"], d["thresholds"], d["source_document"], d["source_page"])
-    deactivate_missing_deadlines({d["id"] for d in deadlines}, docs)
+                        d["due_date"], d["thresholds"], d["source_document"], d["source_page"],
+                        source_document_id=d.get("source_document_id"))
+    deactivate_missing_deadlines({d["id"] for d in deadlines}, docs,
+                                 document_ids=None if active_doc_ids is None else list(active_doc_ids))
     return len(deadlines)
