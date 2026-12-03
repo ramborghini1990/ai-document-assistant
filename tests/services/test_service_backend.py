@@ -1,10 +1,13 @@
 """Composition root and user registration under the two storage backends (ADR 0004). No server: the PostgreSQL
 pieces are recording doubles."""
 import dataclasses
+from pathlib import Path
 
 import pytest
 
 from app.services import bootstrap, chat, identity
+from app.services.job_queues import InlineJobQueue
+from app.storage import pg_connection
 
 URL = "postgresql://app:pw@db.invalid:5432/app"
 
@@ -83,6 +86,50 @@ def test_a_context_without_jobs_ignores_the_job_backend(monkeypatch):
     monkeypatch.setenv("JOB_BACKEND", "celery")                    # the alerts CLI must not need a broker
     monkeypatch.setattr(bootstrap, "build_job_queue", lambda *a: pytest.fail("a job queue was built"))
     assert bootstrap.build_default_context(with_jobs=False).jobs is None
+
+
+# ----------------------------------------------------------------------------- pool lifecycle (ADR 0006)
+@pytest.mark.offline
+def test_opening_the_database_pool_in_sqlite_mode_does_nothing():
+    bootstrap.open_database_pool()
+    assert pg_connection._state is None
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("fail", [False, True])
+def test_shutdown_stops_the_job_queue_before_closing_the_pool(ctx, monkeypatch, fail):
+    order = []
+    queue = InlineJobQueue(lambda: ctx, threaded=True)
+
+    def stop(wait=True):
+        order.append(("jobs", wait))
+        if fail:
+            raise RuntimeError("stuck")
+
+    monkeypatch.setattr(queue, "shutdown", stop)
+    monkeypatch.setattr(bootstrap, "close_pool", lambda: order.append(("pool",)))
+    context = dataclasses.replace(ctx, jobs=queue)
+    if fail:
+        with pytest.raises(RuntimeError):
+            bootstrap.shutdown_context(context)
+    else:
+        bootstrap.shutdown_context(context)
+    assert order == [("jobs", True), ("pool",)]                    # running jobs finish while they can still write
+
+
+@pytest.mark.offline
+def test_shutdown_without_a_context_still_closes_the_pool(monkeypatch):
+    closed = []
+    monkeypatch.setattr(bootstrap, "close_pool", lambda: closed.append(1))
+    bootstrap.shutdown_context(None)
+    assert closed == [1]
+
+
+@pytest.mark.offline
+def test_the_ui_opens_the_pool_before_it_builds_its_context():
+    source = (Path(__file__).resolve().parents[2] / "app" / "ui" / "streamlit_app.py").read_text(encoding="utf-8")
+    body = source.split("def _base_context()")[1].split("def _ctx()")[0]
+    assert body.index("open_database_pool()") < body.index("build_default_context()")
 
 
 @pytest.mark.offline

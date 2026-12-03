@@ -4,7 +4,8 @@ Loads environment variables and exposes unified settings with production default
 """
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 # بارگذاری خودکار متغیرهای محیطی از فایل .env در ریشه پروژه
@@ -45,6 +46,55 @@ def get_database_url() -> Optional[str]:
     if not value.startswith(POSTGRES_SCHEMES):
         raise ValueError("DATABASE_URL must start with postgresql:// or postgres:// (unset it to use SQLite).")
     return value
+
+
+# --- Vector store location (ADR 0006). Read on every call. ---
+def get_chroma_server() -> Optional[Tuple[str, int, bool]]:
+    """`CHROMA_SERVER_URL` as `(host, port, ssl)`; unset means the local persistent store (`chroma_data/`). The only
+    accepted form is `http://host:port` or `https://host:port`. Anything else, blank included, is a configuration error,
+    never a silent fallback to the local store. The value is never put in an error message."""
+    value = os.getenv("CHROMA_SERVER_URL")
+    if value is None:
+        return None
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host, port = None, None
+    if (not host or not port or parts.scheme not in ("http", "https") or parts.username is not None
+            or parts.password is not None or parts.path not in ("", "/") or parts.query or parts.fragment):
+        raise ValueError("CHROMA_SERVER_URL must be http://host:port or https://host:port "
+                         "(unset it to use the local vector store).")
+    return host, port, parts.scheme == "https"
+
+
+# --- PostgreSQL connection pool (ADR 0006). Used by long-running processes only; read on every call. ---
+def _whole_number_env(name: str, default: int, minimum: int) -> int:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number of at least {minimum} (got {value!r}).") from None
+    if number < minimum:
+        raise ValueError(f"{name} must be a whole number of at least {minimum} (got {value!r}).")
+    return number
+
+
+def get_db_pool_sizes() -> Tuple[int, int]:
+    """`(DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE)`, default `(1, 10)`, per process. Keep the sum of the maxima of all
+    processes below the server's `max_connections`."""
+    min_size = _whole_number_env("DB_POOL_MIN_SIZE", 1, 0)
+    max_size = _whole_number_env("DB_POOL_MAX_SIZE", 10, 1)
+    if min_size > max_size:
+        raise ValueError(f"DB_POOL_MIN_SIZE ({min_size}) must not be greater than DB_POOL_MAX_SIZE ({max_size}).")
+    return min_size, max_size
+
+
+def get_db_pool_timeout_seconds() -> int:
+    """`DB_POOL_TIMEOUT_SECONDS` (default 10): how long to wait for a free connection, and for the pool to start."""
+    return _whole_number_env("DB_POOL_TIMEOUT_SECONDS", 10, 1)
 
 
 # --- Tenancy (ADR-012): a single-company on-prem install runs entirely under this tenant ---

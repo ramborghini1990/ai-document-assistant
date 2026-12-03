@@ -78,3 +78,7 @@ managed server, and load.
 - `timestamptz` / `JSONB`: values would no longer round-trip exactly as stored; rejected.
 - Reading deadlines from both stores in the dispatcher: two sources of truth; rejected.
 - An embedded PostgreSQL for the offline suite: another dependency with binaries; rejected.
+
+## Addendum (2026-12-03): connection pool
+The "no connection pool yet" decision and follow-up are closed by ADR 0006: long-running processes open a pool; the
+command line tools and the tests keep one connection per unit of work.

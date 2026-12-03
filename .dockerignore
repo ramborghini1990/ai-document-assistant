@@ -1,0 +1,18 @@
+# Allow list: everything stays out of the build context unless named here, so secrets, databases and local data
+# (.env, *.db, chroma_data/, data/, venv/, .git, repomix-output.xml, ...) can never enter the image.
+*
+
+!requirements.txt
+!app
+!api
+!worker
+!schemas
+!.streamlit/config.toml
+
+# inside the allowed folders
+**/__pycache__
+**/*.py[cod]
+**/.env*
+**/*.db*
+**/secrets.toml
+**/CLAUDE.md

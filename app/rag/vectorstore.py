@@ -2,6 +2,9 @@ import logging
 import os
 from typing import List, Dict, Any, Optional
 import chromadb
+from chromadb.api import ClientAPI
+
+from app.config import get_chroma_server
 
 logger = logging.getLogger(__name__)
 
@@ -9,8 +12,14 @@ logger = logging.getLogger(__name__)
 CHROMA_DATA_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "chroma_data")
 
 
-def get_chroma_client() -> chromadb.PersistentClient:
-    """ایجاد یا فراخوانی کلاینت محلی و پایدار ChromaDB با مسیر مطلق."""
+def get_chroma_client() -> ClientAPI:
+    """The Chroma client: the local persistent store under `chroma_data/`, or the server of `CHROMA_SERVER_URL` when it
+    is set (ADR 0006: needed as soon as several processes write). A server that cannot be reached raises; the local
+    store is never used in its place."""
+    server = get_chroma_server()
+    if server is not None:
+        host, port, ssl = server
+        return chromadb.HttpClient(host=host, port=port, ssl=ssl)
     os.makedirs(CHROMA_DATA_PATH, exist_ok=True)
     return chromadb.PersistentClient(path=CHROMA_DATA_PATH)
 

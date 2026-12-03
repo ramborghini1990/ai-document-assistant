@@ -17,7 +17,7 @@ from api.limits import UploadSizeLimitMiddleware
 from api.routers import (alerts, catalog, chat, dashboard, deadlines, documents, extraction, health, jobs, profile,
                          reports, review, routing)
 from app.logging_config import configure_logging
-from app.services.bootstrap import build_default_context, ensure_schema
+from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool, shutdown_context
 from app.services.context import ServiceContext
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,13 @@ def create_app(context_factory: Optional[Callable[[], ServiceContext]] = None) -
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         configure_logging()                                # idempotent: one stderr handler on the "app" logger
         ensure_schema()                                    # idempotent; also stamps legacy rows with the default tenant
-        yield
+        open_database_pool()                               # PostgreSQL mode only (ADR 0006)
+        try:
+            yield
+        finally:
+            with lock:
+                context = cache.pop() if cache else None   # its job queue stops: a later start builds a new one
+            shutdown_context(context)
 
     app = FastAPI(title="Document Intelligence & Compliance Platform API", version="1", lifespan=lifespan)
     app.state.base_context = base_context

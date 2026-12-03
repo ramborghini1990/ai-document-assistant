@@ -14,9 +14,12 @@ Loaded when Claude reads or edits files in this folder. `worker/` is the Celery 
   the worker reads everything from the stored job. Never enable another serializer (no pickle).
 - `worker.celery_app` builds its app on import and needs `CELERY_BROKER_URL`; there is no default broker. `worker.queue`
   must stay importable without it and must not import the Celery app until a queue is built.
-- Context: built lazily and once per process (`tasks.get_context`), schema ensured once. Do not build it at import time.
-- Concurrency stays 1 (`worker_concurrency`, prefetch 1) until Chroma runs as a server: its persistent client is not built
-  for several writing processes.
+- Context: built lazily and once per process (`tasks.get_context`), schema ensured and connection pool opened once
+  (ADR 0006), closed on `worker_process_shutdown` / `worker_shutdown`. Do not build it at import time.
+- The app names its task module (`include=["worker.tasks"]`): the worker command imports only `worker.celery_app`.
+  A new task module must be added there.
+- Concurrency stays 1 (`worker_concurrency`, prefetch 1): Chroma's local persistent client is not built for several
+  writing processes, and raising it with a Chroma server (`CHROMA_SERVER_URL`) has not been examined (ADR 0006).
 - Upload bytes come from `JOB_STAGING_DIR`, which the API and the workers must share (one node or a shared volume).
 - Tests: `tests/worker/`. Never a real broker: the producer is tested against a recording double and the task runs eagerly
   or by a direct call. Every new task needs a test that a wrong-tenant message touches nothing.
@@ -37,3 +40,8 @@ Without Redis (single node): leave `JOB_BACKEND` unset (`thread`) and run only `
 3. Poll `GET /v1/jobs/{id}` until `succeeded`; the `ingestion.document_id` appears in `GET /v1/documents`.
 4. Stop the worker mid-job, wait `JOB_STALE_SECONDS`, poll again: expect `failed` / `worker_lost`.
 5. Stop Redis and submit: expect `503 queue_unavailable` and a `failed` job row.
+
+## Container stack (ADR 0006)
+`docker compose up -d --build`, then: `docker compose ps` shows six healthy services; steps 2-3 above against
+`127.0.0.1:8000`; the document is found by a question in the UI (`127.0.0.1:8501`), which proves the shared vector
+store; `docker compose down` and `up -d` keep the data. The offline suite only reads the compose files.

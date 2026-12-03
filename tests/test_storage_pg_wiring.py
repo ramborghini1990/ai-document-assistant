@@ -234,7 +234,8 @@ def test_the_backend_follows_database_url_and_building_never_connects(monkeypatc
 # ----------------------------------------------------------------------------- layering and SQL hygiene
 @pytest.mark.offline
 def test_importing_the_storage_package_loads_no_database_driver():
-    code = "import sys, app.storage, app.storage.factory; assert 'psycopg' not in sys.modules"
+    code = ("import sys, app.storage, app.storage.factory; "
+            "assert 'psycopg' not in sys.modules and 'psycopg_pool' not in sys.modules")
     subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True, capture_output=True)
 
 
@@ -245,7 +246,8 @@ def test_psycopg_is_only_imported_lazily():
         for node in tree.body:                                   # module level only
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
                 [node.module or ""] if isinstance(node, ast.ImportFrom) else []
-            assert not any(n.split(".")[0] == "psycopg" for n in names), f"{path.name} imports psycopg eagerly"
+            assert not any(n.split(".")[0] in ("psycopg", "psycopg_pool") for n in names), \
+                f"{path.name} imports the driver eagerly"
 
 
 @pytest.mark.offline

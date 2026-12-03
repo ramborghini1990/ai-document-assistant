@@ -1,5 +1,6 @@
 """The `backend` fixture: every contract test runs on SQLite, and also on PostgreSQL when `TEST_DATABASE_URL` is
-set (throw-away schema per test). Without it the PostgreSQL leg is not collected at all."""
+set (throw-away schema per test), once with a connection per unit of work and once through the pool (ADR 0006). Without
+it the PostgreSQL legs are not collected at all."""
 import os
 import sqlite3
 
@@ -13,10 +14,11 @@ from contract_support import Backend, Clock, refusal_reason, throwaway_schema
 LIVE_URL = os.getenv("DATABASE_URL")                 # read at import: the autouse fixture removes it for each test
 TEST_URL = os.getenv("TEST_DATABASE_URL")
 
-BACKENDS = ["sqlite"] + ([pytest.param("postgres", marks=pytest.mark.postgres)] if TEST_URL else [])
+BACKENDS = ["sqlite"] + ([pytest.param(name, marks=pytest.mark.postgres) for name in ("postgres", "postgres-pooled")]
+                         if TEST_URL else [])
 
-# the live migration tests need a server for every case (ADR 0005): without one they are not collected either
-collect_ignore = [] if TEST_URL else ["test_live_migration.py"]
+# the live migration and pool tests need a server for every case: without one they are not collected either
+collect_ignore = [] if TEST_URL else ["test_live_migration.py", "test_live_pool.py"]
 
 _SQLITE_ATTACKS = ("UPDATE review_events SET reviewer_id = 'x'", "DELETE FROM review_events")
 
@@ -41,8 +43,13 @@ def backend(request, monkeypatch):
     with throwaway_schema(TEST_URL) as url:
         monkeypatch.setenv("DATABASE_URL", url)
         ensure_postgres_tables()
-        yield Backend(name="postgres", repos=build_postgres_repositories(clock), clock=clock,
-                      connect=pg_connection.raw_connection, placeholder="%s", database_error=(psycopg.DatabaseError,),
-                      users_are_tenant_scoped=True,
-                      append_only_attacks=_SQLITE_ATTACKS + ("TRUNCATE review_events",),
-                      ensure_schema=ensure_postgres_tables)
+        try:
+            if request.param == "postgres-pooled":
+                assert pg_connection.open_pool()
+            yield Backend(name=request.param, repos=build_postgres_repositories(clock), clock=clock,
+                          connect=pg_connection.raw_connection, placeholder="%s",
+                          database_error=(psycopg.DatabaseError,), users_are_tenant_scoped=True,
+                          append_only_attacks=_SQLITE_ATTACKS + ("TRUNCATE review_events",),
+                          ensure_schema=ensure_postgres_tables)
+        finally:
+            pg_connection.close_pool()                      # before the throw-away schema is dropped

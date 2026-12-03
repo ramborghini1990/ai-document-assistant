@@ -1,0 +1,152 @@
+# The whole platform on one host (ADR 0006). Settings and procedures: README.md, "Run with Docker Compose".
+# Required in .env: POSTGRES_PASSWORD, and GEMINI_API_KEY for anything that calls the model.
+# The UI and the API have no authentication: they are published on localhost only.
+name: document-platform
+
+x-app: &app
+  image: document-platform:local
+  build: .
+  # every other setting of .env (GEMINI_*, SMTP_*, TWILIO_*, LOG_LEVEL, DB_POOL_*, ...) reaches the three processes
+  env_file:
+    - path: .env
+      required: false
+  # these win over .env: they describe the containers, not the developer's machine
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER:-app}@postgres:5432/${POSTGRES_DB:-app}
+    PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ASSISTANT_DB_PATH: /data/assistant.db
+    JOB_STAGING_DIR: /data/job_staging
+    JOB_BACKEND: celery
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CHROMA_SERVER_URL: http://chroma:8000
+  volumes:
+    - app_data:/data
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # over TCP: the temporary server of the first initialisation listens on the socket only
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  chroma:
+    image: chromadb/chroma:1.5.9          # keep equal to the chromadb pin in requirements.txt
+    volumes:
+      - chroma_data:/data
+    healthcheck:
+      # the image has bash but no curl or wget
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000 &&
+          printf 'GET /api/v2/heartbeat HTTP/1.0\r\n\r\n' >&3 &&
+          head -n 1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 3s
+    stop_grace_period: 30s
+
+  ui:
+    <<: *app
+    command: ["python", "-m", "streamlit", "run", "app/ui/streamlit_app.py", "--server.address=0.0.0.0",
+              "--server.port=8501", "--server.headless=true"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${UI_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 3s
+    stop_grace_period: 30s
+
+  worker:
+    <<: *app
+    # one job at a time (ADR 0003); do not scale this service
+    command: ["celery", "-A", "worker.celery_app", "worker", "-c", "1", "--loglevel=INFO"]
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+    healthcheck:
+      # answered by the main process, also while a job runs
+      test: ["CMD-SHELL", "celery -A worker.celery_app inspect ping -d celery@$$HOSTNAME --timeout 10"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+      start_interval: 10s
+    stop_grace_period: 5m                  # a running job may finish; one that is cut off is later failed (worker_lost)
+
+volumes:
+  app_data:
+  postgres_data:
+  redis_data:
+  chroma_data:

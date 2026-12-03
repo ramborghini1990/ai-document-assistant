@@ -1,0 +1,159 @@
+"""The container stack (ADR 0006), checked by reading its files: no Docker needed. That the stack really starts is a
+manual smoke test (`worker/CLAUDE.md`)."""
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+from app.config import get_chroma_server, get_database_url
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_SERVICES = ("ui", "api", "worker")
+BACKING_SERVICES = ("postgres", "redis", "chroma")
+
+
+def _text(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def compose():
+    return yaml.safe_load(_text("docker-compose.yml"))
+
+
+@pytest.fixture(scope="module")
+def services(compose):
+    return compose["services"]
+
+
+def _lines(name: str):
+    return [line.strip() for line in _text(name).splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+@pytest.mark.offline
+def test_the_stack_has_exactly_the_six_services(services):
+    assert set(services) == set(APP_SERVICES + BACKING_SERVICES)
+
+
+@pytest.mark.offline
+def test_every_long_running_service_has_a_healthcheck_and_restarts(services):
+    for name, service in services.items():
+        assert service["healthcheck"]["test"], name
+        assert service["restart"] == "unless-stopped", name
+
+
+@pytest.mark.offline
+def test_services_start_in_dependency_order(services):
+    healthy = {"condition": "service_healthy"}
+    assert services["api"]["depends_on"] == {name: healthy for name in BACKING_SERVICES}
+    for name in ("ui", "worker"):                      # the API sets up the schemas first: no concurrent first start
+        assert services[name]["depends_on"]["api"] == healthy, name
+
+
+@pytest.mark.offline
+def test_database_broker_and_vector_ports_are_not_published(services):
+    for name in BACKING_SERVICES + ("worker",):
+        assert "ports" not in services[name], name
+
+
+@pytest.mark.offline
+def test_ui_and_api_bind_to_localhost_by_default(services):
+    for name in ("ui", "api"):
+        (port,) = services[name]["ports"]
+        assert port.startswith("${BIND_ADDRESS:-127.0.0.1}:"), name       # `:-`: a blank value stays on localhost
+
+
+@pytest.mark.offline
+def test_compose_has_no_literal_secret_and_requires_the_database_password(services):
+    required = re.compile(r"\$\{POSTGRES_PASSWORD:\?[^}]*\}")
+    assert required.fullmatch(services["postgres"]["environment"]["POSTGRES_PASSWORD"])
+    for name in APP_SERVICES:
+        environment = services[name]["environment"]
+        assert required.fullmatch(environment["PGPASSWORD"]), name
+        url = re.sub(r"\$\{[^}]*\}", "x", environment["DATABASE_URL"])
+        assert re.fullmatch(r"postgresql://x@postgres:5432/x", url), name     # no password in the URL
+        for key, value in environment.items():
+            if re.search(r"PASSWORD|TOKEN|SECRET|API_KEY", key):
+                assert str(value).startswith("${"), f"{name}: literal {key}"
+
+
+@pytest.mark.offline
+def test_app_services_share_the_data_volume_and_backend_settings(services, monkeypatch):
+    environments = [services[name]["environment"] for name in APP_SERVICES]
+    assert environments[0] == environments[1] == environments[2]
+    environment = environments[0]
+    for name in APP_SERVICES:
+        assert "app_data:/data" in services[name]["volumes"], name
+    assert environment["ASSISTANT_DB_PATH"].startswith("/data/") and environment["JOB_STAGING_DIR"].startswith("/data/")
+    assert environment["JOB_BACKEND"] == "celery" and environment["CELERY_BROKER_URL"] == "redis://redis:6379/0"
+    monkeypatch.setenv("DATABASE_URL", re.sub(r"\$\{[^:}]*:-([^}]*)\}", r"\1", environment["DATABASE_URL"]))
+    monkeypatch.setenv("CHROMA_SERVER_URL", environment["CHROMA_SERVER_URL"])
+    assert get_database_url().endswith("@postgres:5432/app")               # the application accepts both values
+    assert get_chroma_server() == ("chroma", 8000, False)
+
+
+@pytest.mark.offline
+def test_backing_services_keep_their_data_on_named_volumes(compose, services):
+    mounts = {"postgres": "postgres_data:/var/lib/postgresql/data", "redis": "redis_data:/data",
+              "chroma": "chroma_data:/data"}
+    for name, mount in mounts.items():
+        assert services[name]["volumes"] == [mount], name
+    assert set(compose["volumes"]) == {"app_data", "postgres_data", "redis_data", "chroma_data"}
+    assert "--appendonly" in services["redis"]["command"]
+
+
+@pytest.mark.offline
+def test_the_worker_runs_with_concurrency_one(services):
+    command = services["worker"]["command"]
+    assert command[:4] == ["celery", "-A", "worker.celery_app", "worker"]
+    assert command[command.index("-c") + 1] == "1"
+    assert "deploy" not in services["worker"] and "scale" not in services["worker"]
+
+
+@pytest.mark.offline
+def test_no_service_dispatches_alerts_on_a_schedule(services):
+    assert not any("app.alerts.run" in str(s.get("command", "")) or "beat" in str(s.get("command", ""))
+                   for s in services.values())                              # ADR-009: not before an outbox exists
+
+
+@pytest.mark.offline
+def test_images_are_pinned_and_chroma_matches_the_client(services):
+    assert services["postgres"]["image"] == "postgres:16"
+    assert re.fullmatch(r"redis:7[.\w-]*", services["redis"]["image"])
+    (client,) = [line.split("==")[1] for line in _lines("requirements.txt") if line.startswith("chromadb==")]
+    assert services["chroma"]["image"] == f"chromadb/chroma:{client}"
+    assert "psycopg-pool==3.3.3" in _lines("requirements.txt")
+
+
+@pytest.mark.offline
+def test_the_image_runs_as_a_non_root_user():
+    lines = _lines("Dockerfile")
+    assert lines[0] == "FROM python:3.12-slim"
+    users = [line.split()[1] for line in lines if line.startswith("USER ")]
+    assert users and users[-1] not in ("root", "0")
+    assert not any(re.search(r"(API_KEY|PASSWORD|TOKEN|SECRET)\s*=", line) for line in lines)
+
+
+@pytest.mark.offline
+def test_dockerignore_excludes_secrets_and_local_data():
+    """An allow list: everything is excluded unless named, so a new local file can never enter the image."""
+    lines = _lines(".dockerignore")
+    assert lines[0] == "*"
+    allowed = {line[1:] for line in lines if line.startswith("!")}
+    assert allowed == {"requirements.txt", "app", "api", "worker", "schemas", ".streamlit/config.toml"}
+    last_allowed = max(i for i, line in enumerate(lines) if line.startswith("!"))
+    for pattern in ("**/__pycache__", "**/.env*", "**/*.db*", "**/secrets.toml"):
+        assert pattern in lines[last_allowed + 1:], pattern                  # re-excluded inside the allowed folders
+
+
+@pytest.mark.offline
+def test_every_compose_variable_is_documented_in_the_readme(services):
+    text = _text("docker-compose.yml")
+    names = set(re.findall(r"(?<!\$)\$\{([A-Z_]+)", text))
+    for service in services.values():
+        names.update(service.get("environment", {}))
+    readme = _text("README.md")
+    assert {"POSTGRES_PASSWORD", "BIND_ADDRESS", "CHROMA_SERVER_URL"} <= names
+    for name in sorted(names | {"DB_POOL_MIN_SIZE", "DB_POOL_MAX_SIZE", "DB_POOL_TIMEOUT_SECONDS", "GEMINI_API_KEY"}):
+        assert f"`{name}`" in readme, f"{name} is not documented in README.md"

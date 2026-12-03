@@ -17,9 +17,13 @@ Loaded when Claude reads or edits files in this folder.
   returns rows, ids or tenant names.
 - Identity is `document_id`. `filename` / `source_document` are display names and never a lookup key. An empty
   id scope means "nothing", never "everything".
+- Pool (ADR 0006): only `pg_connection.py` imports `psycopg_pool`. `open_pool()` is called by long-running processes
+  through `app.services.bootstrap`, never by a repository, a CLI or import-time code; a pool that cannot serve raises and
+  never falls back to a direct connection. A repository method uses one `connect()` at a time (a live test runs every
+  method on a pool of one). `raw_connection()` stays direct.
 - SQL: scoped connections only: `connection.py` (SQLite; `get_db_path()` per call, foreign keys on) or
-  `pg_connection.py` (`DATABASE_URL` per call), both commit / rollback / close; `?` / `%s` parameters for every value, UUID ids, ISO dates, UTC ISO timestamps with an
-  offset from an injectable `Clock`. Validate all input before opening the transaction.
+  `pg_connection.py` (`DATABASE_URL` per call), both commit / rollback / close (or return to the pool); `?` / `%s`
+  parameters for every value, UUID ids, ISO dates, UTC ISO timestamps with an offset from an injectable `Clock`. Validate all input before opening the transaction.
 - Store and return, never compute: no recalculation, no status change, no repair. Reads are strict (`from_dict`)
   and raise `ValueError` naming the row and key. `review_events` is append-only (triggers); do not add an update
   or delete method for it.

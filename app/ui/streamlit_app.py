@@ -34,7 +34,7 @@ from app.ui.theme import (
     show_pipeline_stage,
 )
 from app.services import alerts, chat
-from app.services.bootstrap import build_default_context, ensure_schema
+from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool
 from app.services.catalog import modules as list_modules, reload_schemas
 from app.services.context import ServiceContext
 from app.services.dashboard import dashboard_kpis
@@ -54,6 +54,7 @@ ALL_DOCUMENTS = "ALL ACTIVE DOCUMENTS"
 
 @st.cache_resource
 def _base_context() -> ServiceContext:
+    open_database_pool()                                    # PostgreSQL mode only; once per server process (ADR 0006)
     return build_default_context()
 
 

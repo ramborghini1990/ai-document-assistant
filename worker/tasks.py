@@ -1,6 +1,7 @@
 """The Celery task: one call to `app.services.jobs.run_job`. No retry, no logic.
 
-The task builds the process-wide `ServiceContext` lazily on first use (schema ensured once) and runs the job the message
+The task builds the process-wide `ServiceContext` lazily on first use (schema ensured and connection pool opened once, in
+the process that runs the jobs; closed on the worker's shutdown signals) and runs the job the message
 names in the tenant the message names. `run_job` records a failing job in its row and does not raise; a message for an
 unknown job (or one of another tenant) is logged and dropped, because retrying it cannot help.
 """
@@ -11,9 +12,11 @@ import logging
 import threading
 from typing import Callable, List
 
+from celery.signals import worker_process_shutdown, worker_shutdown
+
 from app.logging_config import configure_logging
 from app.services import jobs
-from app.services.bootstrap import build_default_context, ensure_schema
+from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool, shutdown_context
 from app.services.context import ServiceContext
 from app.services.errors import NotFound
 from worker.celery_app import TASK_NAME, app
@@ -28,6 +31,7 @@ _lock = threading.Lock()
 def _prepare() -> None:
     configure_logging()
     ensure_schema()
+    open_database_pool()
 
 
 def get_context() -> ServiceContext:
@@ -36,6 +40,18 @@ def get_context() -> ServiceContext:
             _prepare()
             _cache.append(_factory())
         return _cache[0]
+
+
+def close_resources(**_: object) -> None:
+    """A prefork child sends `worker_process_shutdown`; the solo pool runs jobs in the main process, which sends
+    `worker_shutdown`. Closing where nothing was opened does nothing."""
+    with _lock:
+        context = _cache.pop() if _cache else None
+    shutdown_context(context)
+
+
+worker_process_shutdown.connect(close_resources, weak=False)
+worker_shutdown.connect(close_resources, weak=False)
 
 
 def run_job_task(job_id: str, tenant_id: str) -> None:

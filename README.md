@@ -94,11 +94,11 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Frontend UI** | Streamlit | Responsive multi-tenant workspace with CSS theme injections |
 | **LLM & Vision** | Google Gemini 3.6 Flash | Multimodal text generation, Vision OCR, and JSON schema extraction |
 | **Vector Embeddings** | Gemini Embedding 001 | 768-dimensional semantic embeddings |
-| **Vector Store** | ChromaDB | Persistent local vector store configured with Cosine similarity |
+| **Vector Store** | ChromaDB | Persistent local vector store configured with Cosine similarity; a Chroma server with `CHROMA_SERVER_URL` |
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, documents, results, audit trail, deadlines, jobs and users move to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1443/1443 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1522/1522 passing) |
 
 ---
 
@@ -109,6 +109,9 @@ ai-document-assistant/
 ├── .streamlit/
 │   └── config.toml             # Custom dark glassmorphism theme settings
 ├── api/                        # FastAPI adapter over app/services (/v1 REST, tenant headers, DTOs)
+├── worker/                     # Celery transport for background jobs
+├── Dockerfile                  # One image for the UI, the API and the worker
+├── docker-compose.yml          # The six-service stack (ADR 0006)
 ├── app/
 │   ├── ai/
 │   │   ├── gemini.py           # Google GenAI SDK client, key rotation & retry backoff
@@ -252,11 +255,69 @@ Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, li
 #### Optional: PostgreSQL backend
 Set `DATABASE_URL=postgresql://user:password@host:5432/database` (PostgreSQL 14+) for the app, the API and the
 workers; unset means SQLite. Tables are created at startup. Conversations, the company profile, alert recipients
-and the alert log stay in the SQLite file. **Existing SQLite data is not migrated**: switching a live install stops
-the alerts of the deadlines it already holds. See `docs/adr/0004-postgres-storage.md` (it also gives the command
-for the opt-in contract tests against a real server, verified on PostgreSQL 16).
+and the alert log stay in the SQLite file. **Selecting PostgreSQL copies nothing by itself**: before switching an
+existing install, run `python -m app.storage.migrate --dry-run`, then without the flag, following the cut-over
+procedure in `docs/adr/0005-sqlite-postgres-migration.md`; otherwise the alerts of the deadlines it already holds
+stop. See `docs/adr/0004-postgres-storage.md` (it also gives the command for the opt-in contract tests against a
+real server, verified on PostgreSQL 16).
 
-### 4. Run System Healthcheck
+The UI, the API and the worker keep a connection pool (per process, `docs/adr/0006-connection-pool-and-containers.md`):
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `DB_POOL_MIN_SIZE` | `1` | Connections kept open (may be `0`) |
+| `DB_POOL_MAX_SIZE` | `10` | Upper limit; keep the sum over all processes below the server's `max_connections` |
+| `DB_POOL_TIMEOUT_SECONDS` | `10` | Longest wait for a free connection, and for the pool to start |
+
+A bad value or an unreachable server stops the start. The pool is never used in SQLite mode or by the command line tools.
+
+### 4. Run with Docker Compose
+Six services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, one job at a time), `postgres` (16),
+`redis` (7) and `chroma` (1.5.9, the shared vector store).
+
+```bash
+# in .env: set POSTGRES_PASSWORD, and GEMINI_API_KEY for upload, extraction and chat
+docker compose up -d --build
+docker compose ps          # wait until every service is "healthy"
+```
+
+The UI is at `http://127.0.0.1:8501`, the API at `http://127.0.0.1:8000/v1` (docs at `/docs`).
+**Neither has authentication.** They are published on localhost only; do not expose them without an authenticating
+gateway and TLS. PostgreSQL, Redis and Chroma are reachable only inside the compose network.
+
+Set in `.env` (compose reads it, and passes every other application setting in it to `ui`, `api` and `worker`):
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `POSTGRES_PASSWORD` | none, **required** | Database password. Set it before the first start: changing it later does not change an existing database |
+| `GEMINI_API_KEY` | none | Needed for every model call |
+| `POSTGRES_USER` / `POSTGRES_DB` | `app` / `app` | Database user and name (letters, digits, `_`) |
+| `BIND_ADDRESS` | `127.0.0.1` | Host address the UI and API ports are published on |
+| `UI_PORT` / `API_PORT` | `8501` / `8000` | Published host ports |
+| `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` | see above | Connection pool of each process |
+
+Set by `docker-compose.yml` for the containers (a value in `.env` does not override these):
+
+| Variable | Value in the stack |
+| :--- | :--- |
+| `DATABASE_URL` | `postgresql://<user>@postgres:5432/<database>` (no password in the URL) |
+| `PGPASSWORD` | `POSTGRES_PASSWORD`, read by the PostgreSQL client library |
+| `ASSISTANT_DB_PATH` | `/data/assistant.db` (conversations, company profile, alert recipients and log) |
+| `JOB_STAGING_DIR` | `/data/job_staging` (uploads waiting for the worker) |
+| `JOB_BACKEND` | `celery` |
+| `CELERY_BROKER_URL` | `redis://redis:6379/0` |
+| `CHROMA_SERVER_URL` | `http://chroma:8000` (unset outside the stack: the local `chroma_data/` folder is used) |
+
+**Data** lives in the named volumes `app_data`, `postgres_data`, `redis_data` and `chroma_data`; it survives
+`docker compose down`. `docker compose down -v` **deletes it**. Back up all four together with the stack stopped.
+A new stack starts empty: moving an existing local install into it is not covered yet.
+
+**Alerts** are not scheduled by the stack. Run them from the host's scheduler:
+```bash
+docker compose run --rm api python -m app.alerts.run --dry-run
+```
+
+### 5. Run System Healthcheck
 Verify registry schemas, SQLite tables, and the complete test suite:
 ```bash
 python check_health.py

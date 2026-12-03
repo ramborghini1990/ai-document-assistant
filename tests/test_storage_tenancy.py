@@ -131,6 +131,9 @@ def test_storage_imports_only_stdlib_config_domain_and_itself():
                 elif top == "psycopg":
                     # the approved PostgreSQL driver (ADR 0004), in the `pg_*` modules only; laziness is tested apart
                     assert path.name.startswith("pg_"), f"{path.name} imports {name}"
+                elif top == "psycopg_pool":
+                    # the approved pool library (ADR 0006): the connection module only
+                    assert path.name == "pg_connection.py", f"{path.name} imports {name}"
                 else:
                     assert top in stdlib or top == "__future__", f"{path.name} imports non-stdlib {name}"
 

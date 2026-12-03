@@ -149,7 +149,7 @@ def test_the_schema_can_be_ensured_again_on_a_populated_database_also_concurrent
 
     ensure()
     # SQLite's additive migration is guarded per step, not locked: only PostgreSQL promises concurrent starts
-    if backend.name == "postgres":
+    if backend.name.startswith("postgres"):
         threads = [threading.Thread(target=ensure) for _ in range(4)]
         for thread in threads:
             thread.start()

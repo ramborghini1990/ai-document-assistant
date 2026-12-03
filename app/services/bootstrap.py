@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import importlib
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from app.alerts.store import ensure_alert_tables
 from app.config import (get_database_url, get_job_backend, get_job_queue_ttl_seconds, get_job_stale_seconds,
@@ -20,6 +20,7 @@ from app.services.job_queues import InlineJobQueue
 from app.services.ports import JobQueue
 from app.services.staging import FilesystemStaging
 from app.storage.factory import build_repositories
+from app.storage.pg_connection import close_pool, open_pool
 from app.storage.pg_schema import ensure_postgres_tables
 from app.storage.schema import ensure_storage_tables
 
@@ -41,6 +42,23 @@ def ensure_schema() -> None:
         ensure_storage_tables()
     else:
         _ensure_postgres_once(url)
+
+
+def open_database_pool() -> None:
+    """For the long-running processes (UI, API, worker), after `ensure_schema()` and in the process that serves: reuse
+    PostgreSQL connections (ADR 0006). Nothing happens in SQLite mode. A bad `DB_POOL_*` value or an unreachable server
+    stops the start. CLIs and tests do not call it."""
+    open_pool()
+
+
+def shutdown_context(context: Optional[ServiceContext]) -> None:
+    """Orderly stop of a long-running process: let the in-process jobs finish (they still write), then close the pool.
+    `context` is the process-wide one, or `None` when it was never built."""
+    try:
+        if context is not None and isinstance(context.jobs, InlineJobQueue):
+            context.jobs.shutdown(wait=True)
+    finally:
+        close_pool()
 
 
 def build_job_queue(backend: str, context: Callable[[], ServiceContext]) -> JobQueue:

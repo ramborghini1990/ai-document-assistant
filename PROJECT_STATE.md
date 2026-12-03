@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 legacy `document_pages` upgrade done and the migration dry run of the local install passed (ADR 0005); next: decide on the unmigrated legacy tables, cut over, then a connection pool.
+- **Current Milestone:** Phase 2 PostgreSQL connection pool, Chroma server option and Docker Compose stack done (ADR 0006); next: decide on the unmigrated legacy tables, then cut over the local install.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1443/1443 offline Pytest tests passing and mypy strict clean (95 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (270 tests on SQLite and PostgreSQL 16.16, 14 of them migration tests; run before the offline-tested deadline link check was added).
+- **Test Suite Status:** 1522/1522 offline Pytest tests passing and mypy strict clean (95 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (399 tests on SQLite and PostgreSQL 16.16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-03 — Phase 2: PostgreSQL connection pool, Chroma server option and Docker Compose stack (ADR 0006)
+- Pool: `app/storage/pg_connection.py` adds `open_pool()` / `close_pool()` on `psycopg-pool==3.3.3`, opened through `app/services/bootstrap.py` by `api/main.py`, `worker/tasks.py` and `app/ui/streamlit_app.py`; settings `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` in `app/config.py`. CLIs and tests keep one direct connection per unit of work.
+- Vector store: `CHROMA_SERVER_URL` selects a Chroma server in `app/rag/vectorstore.py`; unset keeps the local persistent client.
+- Containers: `Dockerfile`, `.dockerignore` and `docker-compose.yml` (UI, API, worker, `postgres:16`, `redis:7`, `chromadb/chroma:1.5.9`; healthchecks, named volumes, localhost ports); documented in `README.md`.
+- Fix: `worker/celery_app.py` now names the task module; before, `celery -A worker.celery_app worker` registered no task.
+- Verified live: contract and pool tests on `postgres:16` (16.16), 399 passed; compose smoke test with six healthy services, one job through Redis, vectors shared between containers and data kept across a restart. Not run: a successful ingestion or chat answer with a real model key, and moving an existing install into the stack.
+- Suite: 1522 passed (was 1443); mypy strict clean on 95 source files. New tests: `tests/test_storage_pg_pool.py`, `tests/test_vectorstore_server.py`, `tests/test_deploy_files.py`, `tests/api/test_api_lifespan.py`, `tests/worker/test_worker_pool.py`, `tests/storage_contract/test_live_pool.py`.
 
 ### 2026-12-03 — Phase 2: upgrade of the legacy SQLite `document_pages` table
 - `app/storage/schema.py`: `ensure_storage_tables()` renames a pre-repository `document_pages` table to `document_pages_legacy` and copies its pages into the current table in one transaction (tenant from the document, `is_scanned` kept in `extra_json`); an unknown layout or a row that cannot be copied as stored refuses the upgrade.
