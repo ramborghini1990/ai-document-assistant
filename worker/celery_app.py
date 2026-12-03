@@ -32,7 +32,8 @@ def broker_url(value: Optional[str] = None) -> str:
 
 
 def create_celery_app(url: Optional[str] = None) -> Celery:
-    application = Celery("document_platform", broker=broker_url(url))
+    # `include`: the worker command imports only this module, so the app names the module that registers the task
+    application = Celery("document_platform", broker=broker_url(url), include=["worker.tasks"])
     application.conf.update(
         task_serializer="json",
         result_serializer="json",

@@ -50,6 +50,22 @@ def test_the_task_is_registered_without_retries(worker_modules):
     assert task.max_retries == 0 and task.acks_late is True and not getattr(task, "autoretry_for", ())
 
 
+@pytest.mark.offline
+def test_the_worker_command_registers_the_task():
+    """`celery -A worker.celery_app worker` imports only that module: the app itself must name the task module, or every
+    message is rejected as unregistered."""
+    code = "; ".join([
+        "from celery.app.utils import find_app",
+        "app = find_app('worker.celery_app')",
+        "app.loader.import_default_modules()",
+        "app.finalize()",
+        "print('worker.run_job' in app.tasks)",
+    ])
+    res = _run(code, {"CELERY_BROKER_URL": "memory://"})
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "True"
+
+
 # ----------------------------------------------------------------------------- the producer
 @pytest.mark.offline
 def test_enqueue_sends_only_the_two_ids_as_json(celery_app_double):
