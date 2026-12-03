@@ -125,6 +125,8 @@ def test_storage_imports_only_stdlib_config_domain_and_itself():
             for name in names:
                 top = name.split(".")[0]
                 if top == "app":
+                    if (path.name, name) == ("migrate.py", "app.logging_config"):
+                        continue                    # the one entry point of this package configures logging (ADR 0005)
                     assert name.startswith(allowed_app), f"{path.name} imports {name}"
                 elif top == "psycopg":
                     # the approved PostgreSQL driver (ADR 0004), in the `pg_*` modules only; laziness is tested apart

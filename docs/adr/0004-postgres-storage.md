@@ -44,16 +44,15 @@ table. This works because the legacy connection does not enforce foreign keys; i
   answer, a number with no row, id or tenant name.
 
 ## Consequences and limits
-- No data migration: switching an existing install to PostgreSQL starts with empty repositories. Documents, results,
-  audit events, deadlines and jobs already in SQLite are neither copied nor read, so their alerts stop. Do not switch
-  a live install before a migration step exists, or re-create the deadlines first.
+- Selecting PostgreSQL copies nothing by itself: documents, results, audit events, deadlines and jobs already in SQLite
+  are not read, so their alerts stop. Before switching an existing install, run the migration of ADR 0005.
 - `TEXT` columns other than page text reject NUL in PostgreSQL (`psycopg.DataError`); SQLite accepts it.
 - SQLite users are not tenant-scoped (legacy table); PostgreSQL users are.
 - `deadlines.created_at` is `YYYY-MM-DD HH:MM:SS` in SQLite (legacy default) and UTC ISO-8601 with an offset in
   PostgreSQL. Nothing parses it.
 - `app/alerts/run.py` is an entry point and imports `app.services`.
 - Chroma is unchanged: collections still do not carry the tenant, and the Celery worker stays at concurrency 1.
-- Follow-ups: data migration, connection pool, repositories for the remaining tables, tenant-aware Chroma.
+- Follow-ups: connection pool, repositories for the remaining tables, tenant-aware Chroma (data migration: ADR 0005).
 
 ## Verification
 - Offline (part of `python check_health.py`): the contract suite `tests/storage_contract/` on SQLite; DDL checks

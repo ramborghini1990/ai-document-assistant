@@ -19,3 +19,11 @@ class DocumentIdConflict(StorageError):
 
 class DeadlineIdConflict(StorageError):
     """A deadline id is already owned by another tenant. The existing row is left untouched."""
+
+
+class MigrationError(StorageError):
+    """The data migration cannot run, or had to be undone (ADR 0005). No row was written."""
+
+
+class MigrationRolledBack(MigrationError):
+    """The migration transaction started and was rolled back: the target changed under it, or the read-back differs."""

@@ -9,11 +9,11 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 1272 tests green / mypy strict clean on 91 files (4 gate steps).
-- Active phase: **Phase 2** (ADRs `0001`-`0004` in `docs/adr/`). Done: service layer, FastAPI adapter (`api/`, tenant-aware
+  1 fallback / 1412 tests green / mypy strict clean on 95 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001`-`0005` in `docs/adr/`). Done: service layer, FastAPI adapter (`api/`, tenant-aware
   `/v1`; headers are unauthenticated claims), background jobs (`/v1/jobs`; `thread` default, Celery optional).
-- **PostgreSQL backend done** (`DATABASE_URL`, default SQLite); live contract suite verified on PostgreSQL 16
-  (2026-12-03, ADR 0004). Next: SQLite → PostgreSQL data migration.
+- **PostgreSQL backend and SQLite → PostgreSQL migration done** (`DATABASE_URL`, default SQLite; ADR 0004, 0005); live
+  suite verified on PostgreSQL 16 (2026-12-03). Next: cut over a real install (dry run first); connection pool.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.
@@ -22,6 +22,7 @@
 - Full gate (must exit 0 before any task is done): `python check_health.py`
 - Fast suite: `python -m pytest -q -p no:cacheprovider`
 - Real PostgreSQL contract leg (opt-in): set `TEST_DATABASE_URL`, run `python -m pytest tests/storage_contract -q`.
+- SQLite → PostgreSQL cut-over: `python -m app.storage.migrate --dry-run`, then without the flag (procedure: ADR 0005).
 - One file: `python -m pytest tests/test_pipeline.py -q -p no:cacheprovider`
 - Setup: `pip install -r requirements-dev.txt` (runtime pins live in `requirements.txt`; tools in the dev file).
 - Lint/types: `ruff check app tests` (minimal rule set, 54 legacy findings pending) · `mypy` (strict; targets from

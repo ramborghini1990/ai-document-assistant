@@ -15,6 +15,9 @@ TEST_URL = os.getenv("TEST_DATABASE_URL")
 
 BACKENDS = ["sqlite"] + ([pytest.param("postgres", marks=pytest.mark.postgres)] if TEST_URL else [])
 
+# the live migration tests need a server for every case (ADR 0005): without one they are not collected either
+collect_ignore = [] if TEST_URL else ["test_live_migration.py"]
+
 _SQLITE_ATTACKS = ("UPDATE review_events SET reviewer_id = 'x'", "DELETE FROM review_events")
 
 

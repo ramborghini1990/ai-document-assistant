@@ -23,6 +23,11 @@ Loaded when Claude reads or edits files in this folder.
 - Store and return, never compute: no recalculation, no status change, no repair. Reads are strict (`from_dict`)
   and raise `ValueError` naming the row and key. `review_events` is append-only (triggers); do not add an update
   or delete method for it.
+- Data migration (ADR 0005: `migrate.py`, `migration_plan.py`, `sqlite_migration.py`, `pg_migrate.py`) is the one raw,
+  cross-tenant copy outside the repositories. It is add-only, all or nothing, reads the source read-only and copies
+  stored text verbatim; its output contains no stored value other than ids, tenant ids and key columns. A new table or column goes into `TABLES`, both select
+  lists and the insert statement (a test compares them with `pg_schema.py`). `migrate.py` is the only module here that
+  may import `app.logging_config`.
 - `jobs` (ADR 0003): every state change is one conditional `UPDATE` that returns `False` when it does not apply
   (wrong status, unknown id, another tenant), and a terminal job never changes. Kinds and codes are opaque strings here;
   only the status is checked (`app.domain.jobs.JobStatus`). Params and results are JSON objects, never bytes.

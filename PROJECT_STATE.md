@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 PostgreSQL storage backend done and verified against a live PostgreSQL 16 server (ADR 0004); next: SQLite → PostgreSQL data migration.
+- **Current Milestone:** Phase 2 SQLite → PostgreSQL data migration tool done and verified against a live PostgreSQL 16 server (ADR 0005); next: cut over a real install (dry run first), then a connection pool.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1272/1272 offline Pytest tests passing and mypy strict clean (91 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (256 tests, 128 of them on PostgreSQL 16.16).
+- **Test Suite Status:** 1412/1412 offline Pytest tests passing and mypy strict clean (95 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (270 tests on SQLite and PostgreSQL 16.16, 14 of them migration tests; run before the offline-tested deadline link check was added).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-03 — Phase 2: SQLite to PostgreSQL data migration (`python -m app.storage.migrate`, ADR 0005)
+- Tool: `app/storage/migrate.py` (CLI, `--dry-run`), `migration_plan.py` (source checks and row classification), `sqlite_migration.py` (read-only snapshot), `pg_migrate.py` (inserts); `MigrationError` / `MigrationRolledBack` in `errors.py`.
+- Semantics: eight repository tables copied with their ids, tenants, JSON text and timestamps; add-only and all or nothing (insert missing, skip identical, any invalid source row or differing target row copies nothing; a deadline linked to another tenant's document is invalid, a missing document is not); every source row is read back before the commit.
+- Users: one row per tenant of the user's documents and jobs; a user with neither goes to `DEFAULT_TENANT_ID` and is counted separately.
+- Not copied: conversations, messages, company profile, alert recipients, alert log (SQLite, ADR 0004) and Chroma. Deadline ids are unchanged, so sent alerts are not sent again.
+- Tests: `tests/test_storage_migrat*.py`, `tests/test_storage_pg_migrate.py`, `tests/storage_contract/test_live_migration.py` (collected only with `TEST_DATABASE_URL`); the live suite passed on `postgres:16` (16.16), 270 tests. Not yet run on a real user database.
+- Suite: 1412 passed (was 1272); mypy strict clean on 95 source files.
 
 ### 2026-12-03 — Phase 2: PostgreSQL storage backend (`DATABASE_URL`, ADR 0004)
 - Storage: `app/storage/pg_*.py` implement the five repository Protocols and the new `UserDirectory` (`sqlite_users.py` for SQLite); validators and row mappers are shared (`prepare.py`, `rows.py`); `factory.build_repositories()` selects the backend; `psycopg[binary]==3.3.9` pinned.

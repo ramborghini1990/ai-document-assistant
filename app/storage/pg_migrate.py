@@ -1,0 +1,111 @@
+"""SQLite -> PostgreSQL migration, target side (ADR 0005).
+
+Add-only: reads and plain inserts inside the caller's transaction, one literal statement per table. `seq` is left to
+the identity column, so insertion order is the source `rowid` order. Page text is converted to and from `BYTEA` here
+and nowhere else in the migration.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Mapping, Set, Tuple
+
+from app.storage.errors import MigrationRolledBack
+from app.storage.migration_plan import SPECS, TABLES, Lookup, Row
+from app.storage.pg_connection import PgSession
+
+_LOCK_KEY = 4_071_202_613                                    # one migration at a time (the schema setup has its own)
+
+INSERTS: Mapping[str, str] = {
+    "users": "INSERT INTO users (tenant_id, id, created_at) VALUES (%s, %s, %s) "
+             "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "documents": "INSERT INTO documents (id, tenant_id, user_id, filename, uploaded_at, removed_at) "
+                 "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "document_pages": "INSERT INTO document_pages (tenant_id, document_id, page_index, page_number, text_utf8, "
+                      "extra_json) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "extraction_results": "INSERT INTO extraction_results (tenant_id, document_id, schema_name, module_id, "
+                          "errors_json, processed_json, saved_at) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                          "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "extraction_records": "INSERT INTO extraction_records (id, tenant_id, document_id, schema_name, position, "
+                          "record_key, source_page, record_json) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                          "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "review_events": "INSERT INTO review_events (id, tenant_id, document_id, module_id, schema_name, record_key, "
+                     "source_page, field_name, old_json, new_json, reviewer_id, reviewed_at, reason) "
+                     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                     "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "deadlines": "INSERT INTO deadlines (id, tenant_id, module_id, schema_name, field_name, description, due_date, "
+                 "thresholds, source_document, source_page, source_document_id, active, created_at) "
+                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                 "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "jobs": "INSERT INTO jobs (id, tenant_id, kind, status, requested_by, params_json, progress_done, progress_total, "
+            "result_json, error_code, error_message, created_at, started_at, heartbeat_at, finished_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+}
+
+# table -> (statement, the `Lookup` fields that are its parameters)
+_SELECTS: Mapping[str, Tuple[str, Tuple[str, ...]]] = {
+    "users": ("SELECT tenant_id, id, created_at FROM users WHERE id = ANY(%s::text[])", ("ids",)),
+    "documents": ("SELECT id, tenant_id, user_id, filename, uploaded_at, removed_at FROM documents "
+                  "WHERE id = ANY(%s::text[])", ("ids",)),
+    "document_pages": ("SELECT tenant_id, document_id, page_index, page_number, text_utf8, extra_json "
+                       "FROM document_pages WHERE document_id = ANY(%s::text[])", ("document_ids",)),
+    "extraction_results": ("SELECT tenant_id, document_id, schema_name, module_id, errors_json, processed_json, "
+                           "saved_at FROM extraction_results WHERE document_id = ANY(%s::text[])", ("document_ids",)),
+    "extraction_records": ("SELECT id, tenant_id, document_id, schema_name, position, record_key, source_page, "
+                           "record_json FROM extraction_records "
+                           "WHERE id = ANY(%s::text[]) OR document_id = ANY(%s::text[])", ("ids", "document_ids")),
+    "review_events": ("SELECT id, tenant_id, document_id, module_id, schema_name, record_key, source_page, "
+                      "field_name, old_json, new_json, reviewer_id, reviewed_at, reason FROM review_events "
+                      "WHERE id = ANY(%s::text[])", ("ids",)),
+    "deadlines": ("SELECT id, tenant_id, module_id, schema_name, field_name, description, due_date, thresholds, "
+                  "source_document, source_page, source_document_id, active, created_at FROM deadlines "
+                  "WHERE id = ANY(%s::text[])", ("ids",)),
+    "jobs": ("SELECT id, tenant_id, kind, status, requested_by, params_json, progress_done, progress_total, "
+             "result_json, error_code, error_message, created_at, started_at, heartbeat_at, finished_at FROM jobs "
+             "WHERE id = ANY(%s::text[])", ("ids",)),
+}
+
+
+def _portable(table: str, stored: Mapping[str, Any]) -> Row:
+    row = dict(stored)
+    if table == "document_pages":
+        row["text"] = bytes(row.pop("text_utf8")).decode("utf-8")
+    return row
+
+
+class PostgresMigrationTarget:
+    """The target inside one open transaction; committing or rolling back belongs to the caller."""
+
+    def __init__(self, db: PgSession) -> None:
+        self._db = db
+
+    def set_read_only(self) -> None:
+        """Must be the first statement of the transaction: a dry run cannot write even by mistake."""
+        self._db.execute("SET TRANSACTION READ ONLY")
+
+    def lock(self) -> None:
+        self._db.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
+
+    def present_tables(self) -> Set[str]:
+        found: Set[str] = set()
+        for spec in TABLES:
+            row = self._db.execute("SELECT to_regclass(%s)::text AS found", (spec.name,)).fetchone()
+            if row is not None and row["found"] is not None:
+                found.add(spec.name)
+        return found
+
+    def fetch(self, table: str, wanted: Lookup) -> List[Row]:
+        query, names = _SELECTS[table]
+        values: Dict[str, List[str]] = {"ids": list(wanted.ids), "document_ids": list(wanted.document_ids)}
+        if not any(values[n] for n in names):
+            return []
+        found = self._db.execute(query, [values[n] for n in names]).fetchall()
+        return [_portable(table, r) for r in found]
+
+    def insert(self, table: str, row: Mapping[str, Any]) -> None:
+        values = [row[c.name] for c in SPECS[table].columns]
+        if table == "document_pages":
+            values = [v.encode("utf-8") if c.name == "text" else v for c, v in zip(SPECS[table].columns, values)]
+        if self._db.execute(INSERTS[table], values).fetchone() is None:
+            # someone else wrote the row after it was compared: the whole migration rolls back
+            raise MigrationRolledBack(f"a row of '{table}' appeared in the target during the migration: stop every "
+                                      "writer and run it again")
