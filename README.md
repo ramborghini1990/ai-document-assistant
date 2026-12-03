@@ -98,7 +98,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, documents, results, audit trail, deadlines, jobs and users move to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1412/1412 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1443/1443 passing) |
 
 ---
 

@@ -14,23 +14,37 @@ What it does:
 - stamps rows that have no tenant yet with the configured default tenant. Rows written later by the legacy
   writers (`create_document`, `upsert_deadline`) stay NULL, hence invisible to the repositories, until the
   next run. Existing tenants are never overwritten;
-- makes `review_events` append-only with triggers (ISO 14001 audit trail).
+- makes `review_events` append-only with triggers (ISO 14001 audit trail);
+- upgrades the pre-repository `document_pages` table (`document_id, page_number, text, is_scanned`): it is renamed
+  to `document_pages_legacy` and its pages are copied into the current table, in one transaction of their own. A
+  page takes the tenant of its document, `page_index` follows `page_number`, and `is_scanned` moves into
+  `extra_json`. Pages of removed documents are not copied and are deleted from the legacy table. Anything else
+  that cannot be copied as stored (see `_copy_legacy_pages`) refuses the whole upgrade.
 
 Other legacy tables (`users`, `conversations`, `messages`, `alert_log`, `alert_recipients`,
 `company_profile`) get no tenant column yet: see ADR 0001, "Storage layer".
 """
 from __future__ import annotations
 
+import itertools
+import logging
 import sqlite3
-from typing import Tuple
+from typing import Any, Dict, List, Tuple
 
 from app.config import get_default_tenant_id
+from app.storage import prepare
 from app.storage.connection import connection
 
-NEW_TABLES: Tuple[str, ...] = ("document_pages", "extraction_results", "extraction_records", "review_events", "jobs")
-_REQUIRED_BASE_TABLES: Tuple[str, ...] = ("documents", "deadlines")
+logger = logging.getLogger(__name__)
 
-_DDL = """
+NEW_TABLES: Tuple[str, ...] = ("document_pages", "extraction_results", "extraction_records", "review_events", "jobs")
+LEGACY_PAGES_TABLE = "document_pages_legacy"
+_REQUIRED_BASE_TABLES: Tuple[str, ...] = ("documents", "deadlines")
+_LEGACY_PAGE_COLUMNS = frozenset({"document_id", "page_number", "text", "is_scanned"})
+_ADDED_PAGE_COLUMNS = frozenset({"tenant_id", "page_index", "extra_json"})
+_REFUSED = "ensure_storage_tables: the legacy document_pages table was not upgraded and its pages are unchanged"
+
+_PAGES_DDL = """
 CREATE TABLE IF NOT EXISTS document_pages (
   tenant_id TEXT NOT NULL,
   document_id TEXT NOT NULL REFERENCES documents(id),
@@ -40,7 +54,10 @@ CREATE TABLE IF NOT EXISTS document_pages (
   extra_json TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (document_id, page_index),
   UNIQUE (document_id, page_number)
-);
+)
+"""
+
+_DDL = _PAGES_DDL + """;
 
 CREATE TABLE IF NOT EXISTS extraction_results (
   tenant_id TEXT NOT NULL,
@@ -121,6 +138,81 @@ def _add_column(conn: sqlite3.Connection, table: str, column: str, decl: str) ->
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
+def _needs_pages_upgrade(conn: sqlite3.Connection) -> bool:
+    """True for the known legacy layout. Any other layout without the current columns is refused, never guessed."""
+    columns = _columns(conn, "document_pages")
+    if _ADDED_PAGE_COLUMNS <= columns:
+        return False
+    if columns != _LEGACY_PAGE_COLUMNS:
+        raise RuntimeError(f"{_REFUSED}: unknown layout with columns {', '.join(sorted(columns))}")
+    return True
+
+
+def _legacy_page(row: sqlite3.Row) -> Dict[str, Any]:
+    page: Dict[str, Any] = {"page_number": row["page_number"], "text": row["text"]}
+    scanned = row["is_scanned"]
+    if scanned is not None:
+        if not isinstance(scanned, int) or scanned not in (0, 1):
+            raise ValueError("is_scanned must be 0, 1 or NULL")
+        page["is_scanned"] = bool(scanned)
+    return page
+
+
+def _copy_legacy_pages(conn: sqlite3.Connection) -> Tuple[int, int]:
+    """Copy the renamed legacy rows into `document_pages`; returns (copied, evicted). Raises for a page without a
+    document, a document without a tenant, or a value the current table cannot hold as stored. Messages name the
+    document id, never page content."""
+    try:
+        found: List[sqlite3.Row] = conn.execute(
+            "SELECT p.document_id, p.page_number, p.text, p.is_scanned, d.id AS found_id, d.tenant_id, d.removed_at "
+            f"FROM {LEGACY_PAGES_TABLE} p LEFT JOIN documents d ON d.id = p.document_id "
+            "ORDER BY p.document_id, p.page_number"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # the driver's message for undecodable text quotes the stored value
+        raise RuntimeError(f"{_REFUSED}: the legacy rows cannot be read") from None
+    copied = evicted = 0
+    for document_id, group in itertools.groupby(found, key=lambda r: r["document_id"]):
+        pages = list(group)
+        first = pages[0]
+        if first["found_id"] is None:
+            raise RuntimeError(f"{_REFUSED}: pages of {document_id!r} have no document")
+        if first["removed_at"] is not None:           # a removed document is evicted, also from the retained copy
+            conn.execute(f"DELETE FROM {LEGACY_PAGES_TABLE} WHERE document_id = ?", (document_id,))
+            evicted += len(pages)
+            continue
+        tenant = first["tenant_id"]
+        if not isinstance(tenant, str) or not tenant.strip():
+            raise RuntimeError(f"{_REFUSED}: document {document_id!r} has no tenant")
+        try:
+            prepared = prepare.pages([_legacy_page(p) for p in pages])
+        except ValueError as exc:
+            raise RuntimeError(f"{_REFUSED}: document {document_id!r}: {exc}") from None
+        conn.executemany(
+            "INSERT INTO document_pages (tenant_id, document_id, page_index, page_number, text, extra_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [(tenant, document_id, index, number, text, extra) for index, number, text, extra in prepared],
+        )
+        copied += len(prepared)
+    return copied, evicted
+
+
+def _upgrade_legacy_pages(conn: sqlite3.Connection) -> None:
+    """Rename, create and copy as one transaction. The layout is checked again under the write lock, so two processes
+    that start together cannot both upgrade."""
+    if not _needs_pages_upgrade(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    if not _needs_pages_upgrade(conn):
+        return
+    if _columns(conn, LEGACY_PAGES_TABLE):
+        raise RuntimeError(f"{_REFUSED}: {LEGACY_PAGES_TABLE} already exists and is never overwritten")
+    conn.execute(f"ALTER TABLE document_pages RENAME TO {LEGACY_PAGES_TABLE}")
+    conn.execute(_PAGES_DDL)
+    copied, evicted = _copy_legacy_pages(conn)
+    logger.info("legacy_pages_upgraded copied=%d evicted_removed=%d", copied, evicted)
+
+
 def ensure_storage_tables() -> None:
     tenant = get_default_tenant_id()
     with connection() as conn:
@@ -139,3 +231,5 @@ def ensure_storage_tables() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS ix_deadlines_tenant ON deadlines(tenant_id)")
         conn.execute("UPDATE documents SET tenant_id = ? WHERE tenant_id IS NULL", (tenant,))
         conn.execute("UPDATE deadlines SET tenant_id = ? WHERE tenant_id IS NULL", (tenant,))
+        conn.commit()                                   # pages take their tenant from the stamped documents
+        _upgrade_legacy_pages(conn)

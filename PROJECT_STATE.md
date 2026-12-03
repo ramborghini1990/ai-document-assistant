@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 SQLite → PostgreSQL data migration tool done and verified against a live PostgreSQL 16 server (ADR 0005); next: cut over a real install (dry run first), then a connection pool.
+- **Current Milestone:** Phase 2 legacy `document_pages` upgrade done and the migration dry run of the local install passed (ADR 0005); next: decide on the unmigrated legacy tables, cut over, then a connection pool.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1412/1412 offline Pytest tests passing and mypy strict clean (95 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (270 tests on SQLite and PostgreSQL 16.16, 14 of them migration tests; run before the offline-tested deadline link check was added).
+- **Test Suite Status:** 1443/1443 offline Pytest tests passing and mypy strict clean (95 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (270 tests on SQLite and PostgreSQL 16.16, 14 of them migration tests; run before the offline-tested deadline link check was added).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-03 — Phase 2: upgrade of the legacy SQLite `document_pages` table
+- `app/storage/schema.py`: `ensure_storage_tables()` renames a pre-repository `document_pages` table to `document_pages_legacy` and copies its pages into the current table in one transaction (tenant from the document, `is_scanned` kept in `extra_json`); an unknown layout or a row that cannot be copied as stored refuses the upgrade.
+- Removal: pages of removed documents are not copied and are deleted from the legacy table; `app/storage/sqlite_documents.py` `mark_removed` deletes the document's legacy rows too. Decision and limits in the ADR 0001 addendum; rule in `app/storage/CLAUDE.md`.
+- `.gitignore`: `*.db-wal`, `*.db-shm`, `*.db.backup`.
+- Local install: 48 pages upgraded; one missing `users` row backfilled by hand; `python -m app.storage.migrate --dry-run` against `postgres:16` (16.16) then passed (104 users, 86 documents, 48 pages, 21 deadlines, tenant `default`). The cut-over itself has not been run.
+- Open: the migration does not copy the legacy tables `extracted_records` and `document_meta`, which no current code reads.
+- Tests: `tests/test_storage_legacy_pages.py`. Suite: 1443 passed (was 1412); mypy strict clean on 95 source files.
 
 ### 2026-12-03 — Phase 2: SQLite to PostgreSQL data migration (`python -m app.storage.migrate`, ADR 0005)
 - Tool: `app/storage/migrate.py` (CLI, `--dry-run`), `migration_plan.py` (source checks and row classification), `sqlite_migration.py` (read-only snapshot), `pg_migrate.py` (inserts); `MigrationError` / `MigrationRolledBack` in `errors.py`.
@@ -53,7 +61,7 @@
 ### 2026-12-02 — Prep Step 4: tenant-scoped storage repositories and ISO 14001 audit trail
 - New `app/storage/`: Protocols in `protocols.py` (`DocumentRepository` with persisted page text, `ExtractionRepository`, `ReviewRepository`, `DeadlineRepository`) and SQLite implementations (`sqlite_documents.py`, `sqlite_extractions.py`, `sqlite_reviews.py`, `sqlite_deadlines.py`) on scoped connections (`connection.py`). `build_sqlite_repositories()` in `factory.py` assembles them. The package imports only stdlib, `app.config` and `app.domain`; `app/storage` is a strict mypy target.
 - Tenancy (ADR-012): `DEFAULT_TENANT_ID` and `get_default_tenant_id()` in `app/config.py`. Every repository method takes keyword-only `tenant_id`; `None` resolves to the default, a blank value raises, and a row of another tenant behaves as missing and is never overwritten (`NotFound`, `DocumentIdConflict`, `DeadlineIdConflict` in `errors.py`).
-- Schema, additive only (`ensure_storage_tables()` in `schema.py`): new tables `document_pages`, `extraction_results`, `extraction_records`, `review_events`; nullable `tenant_id` and `documents.removed_at` on the legacy `documents` and `deadlines`; rows without a tenant are stamped with the default tenant. The migration is idempotent but not atomic (documented in the module docstring). Called from `tests/conftest.py` and `check_health.py` step 2.
+- Schema, additive only at the time (one later exception: the legacy `document_pages` upgrade of 2026-12-03) (`ensure_storage_tables()` in `schema.py`): new tables `document_pages`, `extraction_results`, `extraction_records`, `review_events`; nullable `tenant_id` and `documents.removed_at` on the legacy `documents` and `deadlines`; rows without a tenant are stamped with the default tenant. The migration is idempotent but not atomic (documented in the module docstring). Called from `tests/conftest.py` and `check_health.py` step 2.
 - Audit trail: `review_events` is append-only (UPDATE and DELETE triggers abort), stores old and new `FieldValue`, a caller-supplied non-blank `reviewer_id` and a UTC ISO-8601 timestamp from an injectable clock (`clock.py`). Document removal soft-deletes the row and hard-deletes page text and extraction records; review events are kept. `documents.uploaded_at` is written from the same clock.
 - Not wired yet: the UI, pipeline and alerts CLI still use the legacy functions. Not done, recorded in `docs/adr/0001-phase2-service-layer.md`: `tenant_id` on `users`, `conversations`, `messages`, `alert_log`, `alert_recipients`, `company_profile` (the last two need a table rebuild), tenant in Chroma collections, a shared unit of work in `app/services/`.
 - New tests: `tests/test_storage_tenancy.py`, `test_storage_schema.py`, `test_storage_documents.py`, `test_storage_extractions.py`, `test_storage_reviews.py`, `test_storage_deadlines.py`. Suite: 514 passed (was 335); mypy strict clean on 31 source files. Local rules in `app/storage/CLAUDE.md`.

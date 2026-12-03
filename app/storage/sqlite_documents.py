@@ -10,6 +10,7 @@ from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.connection import connection
 from app.storage.errors import DocumentIdConflict, NotFound
 from app.storage.protocols import StoredDocument
+from app.storage.schema import LEGACY_PAGES_TABLE
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
 
@@ -75,6 +76,10 @@ class SqliteDocumentRepository:
                              (now, document_id, tenant))
             # same transaction as the soft delete; review_events are deliberately left alone (audit trail)
             conn.execute("DELETE FROM document_pages WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
+            # the copy kept by the page-table upgrade has no tenant column: ownership was checked above
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                            (LEGACY_PAGES_TABLE,)).fetchone() is not None:
+                conn.execute(f"DELETE FROM {LEGACY_PAGES_TABLE} WHERE document_id = ?", (document_id,))
             conn.execute("DELETE FROM extraction_records WHERE document_id = ? AND tenant_id = ?",
                          (document_id, tenant))
             conn.execute("DELETE FROM extraction_results WHERE document_id = ? AND tenant_id = ?",

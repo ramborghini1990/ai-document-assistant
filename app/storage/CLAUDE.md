@@ -34,3 +34,7 @@ Loaded when Claude reads or edits files in this folder.
 - New table or column: additive only, in both `schema.py` (`ensure_storage_tables`) and `pg_schema.py`
   (`CREATE TABLE IF NOT EXISTS` does not add a column to an existing table), with tests in
   `tests/test_storage_schema.py` and `tests/test_storage_pg_schema.py`. Tests use the `isolated_database` fixture, never `assistant.db`.
+- One approved exception to "additive only" (SQLite): a pre-repository `document_pages` table is renamed to
+  `document_pages_legacy` and copied into the current one (`schema.py`, tests in `tests/test_storage_legacy_pages.py`).
+  The legacy table has no `tenant_id` and is never read by a repository. Rows of removed documents are deleted from
+  it, during the upgrade and by `mark_removed` (ADR 0001, addendum 2026-12-03).

@@ -9,11 +9,12 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 1412 tests green / mypy strict clean on 95 files (4 gate steps).
+  1 fallback / 1443 tests green / mypy strict clean on 95 files (4 gate steps).
 - Active phase: **Phase 2** (ADRs `0001`-`0005` in `docs/adr/`). Done: service layer, FastAPI adapter (`api/`, tenant-aware
   `/v1`; headers are unauthenticated claims), background jobs (`/v1/jobs`; `thread` default, Celery optional).
 - **PostgreSQL backend and SQLite → PostgreSQL migration done** (`DATABASE_URL`, default SQLite; ADR 0004, 0005); live
-  suite verified on PostgreSQL 16 (2026-12-03). Next: cut over a real install (dry run first); connection pool.
+  suite verified on PostgreSQL 16 (2026-12-03). Legacy `document_pages` upgrade done; dry run of the local install
+  passed. Next: decide on the unmigrated legacy tables (`extracted_records`, `document_meta`), cut over; connection pool.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.

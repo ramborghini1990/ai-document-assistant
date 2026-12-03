@@ -9,6 +9,9 @@ data/
 chroma_data/
 *.sqlite3
 *.db
+*.db-wal
+*.db-shm
+*.db.backup
 .DS_Store
 Thumbs.db
 repomix-output.xml

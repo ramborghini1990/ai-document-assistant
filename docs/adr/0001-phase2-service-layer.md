@@ -67,7 +67,8 @@ pipeline module and the alerts CLI still use the legacy functions.
   but blank value is an error). Every repository method takes keyword-only `tenant_id: Optional[str] = None`:
   `None` resolves to the default, a blank value raises. A row of another tenant behaves as missing and is never
   overwritten.
-- **Schema (additive only):** new tables `document_pages`, `extraction_results`, `extraction_records` and
+- **Schema (additive only, one exception in the addendum below):** new tables `document_pages`, `extraction_results`,
+  `extraction_records` and
   `review_events`, each with `tenant_id NOT NULL`; nullable `tenant_id` (plus `documents.removed_at`) on the
   legacy `documents` and `deadlines`. Rows with no tenant are stamped with the default tenant each time
   `ensure_storage_tables()` runs and existing tenants are never overwritten. Until the next run, rows written by the
@@ -102,6 +103,25 @@ pipeline module and the alerts CLI still use the legacy functions.
     embedding-dimension rule.
   - `app/alerts/store.get_connection`, `database.get_db_connection` and `storage.connection` are three copies of
     the same idea; the legacy ones go away when their callers move to the repositories.
+
+### Addendum (2026-12-03): upgrade of a legacy `document_pages` table
+An existing SQLite install held an older `document_pages` table (`document_id, page_number, text, is_scanned`).
+`CREATE TABLE IF NOT EXISTS` kept it, so the repository could not use it and the PostgreSQL migration refused the
+source. Decided with the user:
+
+- `ensure_storage_tables()` renames it to `document_pages_legacy`, creates the current table and copies the pages in
+  one `BEGIN IMMEDIATE` transaction. This is the one approved non-additive schema change.
+- A page takes the tenant of its document, `page_index` follows `page_number`, and `is_scanned` moves into
+  `extra_json` (`NULL`: no key). Text is copied unchanged.
+- Never guess: an unknown layout, an existing `document_pages_legacy`, a page without a document, a document without
+  a tenant or a value the current table cannot hold as stored refuses the whole upgrade, so the start fails.
+- Pages of removed documents are not copied and are deleted from the legacy table. `mark_removed` deletes the
+  document's rows from it too (AGENTS.md Principle 5).
+- `document_pages_legacy` has no `tenant_id`, an exception to "every table carries `tenant_id`". No repository reads
+  it. The only access after the upgrade is that delete, which runs after the document was found under the caller's
+  tenant (`documents.id` is the primary key).
+- Limits: the PostgreSQL migration does not copy the legacy table, and a removal on PostgreSQL does not reach the
+  SQLite file, where the old page text stays. Dropping the table is a later, separate step.
 
 ## Findings F1–F16
 See the architecture review document (section 1) for the full table with file:line evidence.
