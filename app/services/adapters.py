@@ -65,15 +65,8 @@ class ChromaVectorIndex:
 
 
 # ----------------------------------------------------------------------------- legacy SQLite tables
-# users / conversations / messages / company_profile have no repository and no tenant column yet (ADR 0001 follow-ups).
-def create_user() -> str:
-    return legacy_db.create_user()
-
-
-def ensure_user(user_id: str) -> None:
-    legacy_db.ensure_user(user_id)
-
-
+# conversations / messages / company_profile have no repository and no tenant column yet (ADR 0001 follow-ups). They stay
+# on the SQLite file in PostgreSQL mode too (ADR 0004). Users are in `repos.users`.
 def create_conversation(user_id: str) -> str:
     return legacy_db.create_conversation(user_id)
 

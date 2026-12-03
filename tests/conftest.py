@@ -29,6 +29,8 @@ def isolated_database(monkeypatch):
     temp_db.close()
 
     monkeypatch.setenv("ASSISTANT_DB_PATH", temp_db.name)
+    # a DATABASE_URL from the shell or `.env` must never point the suite at a real server
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     init_db()
     ensure_alert_tables()
     ensure_storage_tables()

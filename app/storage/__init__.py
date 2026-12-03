@@ -16,11 +16,13 @@ from app.storage.protocols import (
     StoredDeadline,
     StoredDocument,
     StoredJob,
+    UserDirectory,
 )
 from app.storage.schema import ensure_storage_tables
 
 __all__ = [
     "DeadlineIdConflict", "DeadlineRepository", "DocumentIdConflict", "DocumentRepository",
     "ExtractionRepository", "JobRepository", "NotFound", "Repositories", "ReviewEdit", "ReviewEvent", "ReviewRepository",
-    "StorageError", "StoredDeadline", "StoredDocument", "StoredJob", "build_sqlite_repositories", "ensure_storage_tables",
+    "StorageError", "StoredDeadline", "StoredDocument", "StoredJob", "UserDirectory", "build_sqlite_repositories",
+    "ensure_storage_tables",
 ]

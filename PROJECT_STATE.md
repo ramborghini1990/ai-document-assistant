@@ -1,13 +1,22 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 background jobs completed (`worker/`, `/v1/jobs`, ADR 0003); next: Postgres.
+- **Current Milestone:** Phase 2 PostgreSQL storage backend done and verified against a live PostgreSQL 16 server (ADR 0004); next: SQLite → PostgreSQL data migration.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1001/1001 Automated Pytest Tests Passing (100% Green) and mypy strict clean — verified via `python check_health.py`.
+- **Test Suite Status:** 1272/1272 offline Pytest tests passing and mypy strict clean (91 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (256 tests, 128 of them on PostgreSQL 16.16).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-03 — Phase 2: PostgreSQL storage backend (`DATABASE_URL`, ADR 0004)
+- Storage: `app/storage/pg_*.py` implement the five repository Protocols and the new `UserDirectory` (`sqlite_users.py` for SQLite); validators and row mappers are shared (`prepare.py`, `rows.py`); `factory.build_repositories()` selects the backend; `psycopg[binary]==3.3.9` pinned.
+- Alerts: `app/services/alerts.py` and `python -m app.alerts.run` read deadlines through `repos.deadlines.list_active`, for the default tenant only (in SQLite mode too: other tenants' deadlines are no longer dispatched).
+- Composition: `app/services/bootstrap.py` ensures the schema of the selected backend; conversations, messages, company profile, alert recipients and alert log stay on SQLite.
+- Tests: `tests/storage_contract/` (SQLite always, PostgreSQL with `TEST_DATABASE_URL`), `tests/test_storage_pg_{schema,wiring}.py`, `tests/test_storage_shared.py`, `tests/test_domain_layering.py`, `tests/services/test_service_backend.py`.
+- Verified live: `tests/storage_contract/` against a throw-away `postgres:16` container (16.16): 256 passed, 128 of them on PostgreSQL, with no change to the backend code.
+- Open: no SQLite → PostgreSQL data migration; no connection pool; only PostgreSQL 16 has been tried.
+- Suite: 1272 passed (was 1001); mypy strict clean on 91 source files.
 
 ### 2026-12-02 — Phase 2: background jobs (`worker/`) and async job endpoints
 - Storage and domain: `app/domain/jobs.py` (`JobStatus` queued/running/succeeded/failed, `JobKind`), a tenant-scoped `jobs` table (`app/storage/schema.py`) and `JobRepository` / `app/storage/sqlite_jobs.py`. Every state change is one conditional `UPDATE` (compare-and-set); a terminal job never changes; status, result and error survive a restart. `FieldStatus` is untouched.

@@ -1,17 +1,27 @@
-"""Assembly of the SQLite repositories. Typing the result with the Protocols makes mypy verify that each
-implementation satisfies its contract."""
+"""Assembly of the repositories, SQLite or PostgreSQL (`DATABASE_URL`, ADR 0004). Typing the result with the
+Protocols makes mypy verify that each implementation satisfies its contract."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.config import get_database_url
 from app.storage.clock import Clock, system_clock
+from app.storage.pg_connection import Connect
+from app.storage.pg_connection import connection as pg_connect
+from app.storage.pg_deadlines import PostgresDeadlineRepository
+from app.storage.pg_documents import PostgresDocumentRepository
+from app.storage.pg_extractions import PostgresExtractionRepository
+from app.storage.pg_jobs import PostgresJobRepository
+from app.storage.pg_reviews import PostgresReviewRepository
+from app.storage.pg_users import PostgresUserDirectory
 from app.storage.protocols import (DeadlineRepository, DocumentRepository, ExtractionRepository, JobRepository,
-                                   ReviewRepository)
+                                   ReviewRepository, UserDirectory)
 from app.storage.sqlite_deadlines import SqliteDeadlineRepository
 from app.storage.sqlite_documents import SqliteDocumentRepository
 from app.storage.sqlite_extractions import SqliteExtractionRepository
 from app.storage.sqlite_jobs import SqliteJobRepository
 from app.storage.sqlite_reviews import SqliteReviewRepository
+from app.storage.sqlite_users import SqliteUserDirectory
 
 
 @dataclass(frozen=True)
@@ -21,6 +31,7 @@ class Repositories:
     reviews: ReviewRepository
     deadlines: DeadlineRepository
     jobs: JobRepository
+    users: UserDirectory
 
 
 def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
@@ -32,4 +43,24 @@ def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
         reviews=SqliteReviewRepository(clock),
         deadlines=SqliteDeadlineRepository(),
         jobs=SqliteJobRepository(clock),
+        users=SqliteUserDirectory(),
     )
+
+
+def build_postgres_repositories(clock: Clock = system_clock, connect: Connect = pg_connect) -> Repositories:
+    """Building connects to nothing. The tables must exist: call `ensure_postgres_tables()` once at startup."""
+    return Repositories(
+        documents=PostgresDocumentRepository(clock, connect),
+        extractions=PostgresExtractionRepository(clock, connect),
+        reviews=PostgresReviewRepository(clock, connect),
+        deadlines=PostgresDeadlineRepository(connect),
+        jobs=PostgresJobRepository(clock, connect),
+        users=PostgresUserDirectory(connect),
+    )
+
+
+def build_repositories(clock: Clock = system_clock) -> Repositories:
+    """The backend `DATABASE_URL` selects: unset means SQLite; a blank or unsupported value raises."""
+    if get_database_url() is None:
+        return build_sqlite_repositories(clock)
+    return build_postgres_repositories(clock)

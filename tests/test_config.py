@@ -7,6 +7,7 @@ from app.config import (
     RAG_CHUNK_OVERLAP,
     RAG_TOP_K,
     ALERT_MAX_OVERDUE_DAYS,
+    get_database_url,
     get_db_path
 )
 from app.rag.chunker import split_text_into_chunks
@@ -33,3 +34,39 @@ def test_chunker_uses_config():
     pages = [{"page_number": 1, "text": "A" * 1500}]
     chunks = split_text_into_chunks(pages, "test.pdf")
     assert len(chunks) >= 2
+
+@pytest.mark.offline
+def test_database_url_unset_means_sqlite(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert get_database_url() is None
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("url", ["postgresql://u:p@db:5432/app", "postgres://u@localhost/app"])
+def test_database_url_is_returned_unchanged(monkeypatch, url):
+    monkeypatch.setenv("DATABASE_URL", url)
+    assert get_database_url() == url
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_database_url_raises_and_never_falls_back_to_sqlite(monkeypatch, blank):
+    monkeypatch.setenv("DATABASE_URL", blank)
+    with pytest.raises(ValueError, match="DATABASE_URL"):
+        get_database_url()
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("url", ["sqlite:///assistant.db", "mysql://u:s3cret@h/db", "u:s3cret@h/db",
+                                 "host=h password=s3cret"])
+def test_unsupported_database_url_raises_without_echoing_it(monkeypatch, url):
+    monkeypatch.setenv("DATABASE_URL", url)
+    with pytest.raises(ValueError) as caught:
+        get_database_url()
+    assert "s3cret" not in str(caught.value) and url not in str(caught.value)
+
+
+@pytest.mark.offline
+def test_the_suite_never_sees_a_database_url():
+    """The autouse fixture removes it, so a `.env` or shell setting cannot point the tests at a real server."""
+    assert "DATABASE_URL" not in os.environ and get_database_url() is None

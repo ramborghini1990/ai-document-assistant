@@ -1,0 +1,81 @@
+"""PostgreSQL DDL, checked as text (no server needed): tenancy, audit-trail triggers, constraints, idempotency."""
+import re
+from contextlib import contextmanager
+
+import pytest
+
+from app.storage import pg_schema
+
+TABLES = ("users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
+          "deadlines", "jobs")
+DDL = "\n".join(pg_schema.STATEMENTS)
+
+
+def _table(name):
+    (found,) = [s for s in pg_schema.STATEMENTS if re.match(rf"CREATE TABLE IF NOT EXISTS {name} \(", s)]
+    return " ".join(found.split())
+
+
+@pytest.mark.offline
+def test_exactly_the_expected_tables_are_created():
+    assert tuple(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", DDL)) == TABLES
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name", TABLES)
+def test_every_table_has_a_mandatory_tenant(name):
+    assert "tenant_id TEXT NOT NULL" in _table(name)
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name,reference", [
+    ("documents", "FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id)"),
+    ("document_pages", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)"),
+    ("extraction_results", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)"),
+    ("extraction_records", "REFERENCES extraction_results (tenant_id, document_id, schema_name) ON DELETE CASCADE"),
+    ("review_events", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)")])
+def test_child_rows_cannot_belong_to_another_tenant(name, reference):
+    assert reference in _table(name)
+
+
+@pytest.mark.offline
+def test_review_events_reject_update_delete_and_truncate():
+    assert "RAISE EXCEPTION 'review_events is append-only'" in DDL
+    assert re.search(r"BEFORE UPDATE OR DELETE ON review_events\s+FOR EACH ROW", DDL)
+    assert re.search(r"BEFORE TRUNCATE ON review_events\s+FOR EACH STATEMENT", DDL)
+
+
+@pytest.mark.offline
+def test_the_job_status_is_checked_by_the_database():
+    assert "CHECK (status IN ('queued', 'running', 'succeeded', 'failed'))" in _table("jobs")
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name", ["documents", "review_events", "deadlines", "jobs"])
+def test_ordered_tables_have_an_insertion_sequence(name):
+    assert "seq BIGINT GENERATED ALWAYS AS IDENTITY" in _table(name)
+
+
+@pytest.mark.offline
+def test_every_statement_can_run_again():
+    guards = ("CREATE TABLE IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS", "CREATE OR REPLACE FUNCTION",
+              "CREATE OR REPLACE TRIGGER")
+    for statement in pg_schema.STATEMENTS:
+        assert statement.lstrip().startswith(guards), statement[:60]
+
+
+@pytest.mark.offline
+def test_the_schema_is_created_under_an_advisory_lock_in_one_transaction():
+    ran, opened = [], []
+
+    class Session:
+        def execute(self, query, params=()):
+            ran.append(query)
+
+    @contextmanager
+    def connect():
+        opened.append(1)
+        yield Session()
+
+    pg_schema.ensure_postgres_tables(connect)
+    assert opened == [1] and "pg_advisory_xact_lock" in ran[0] and ran[1:] == list(pg_schema.STATEMENTS)

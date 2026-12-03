@@ -17,3 +17,4 @@ python-multipart==0.0.32
 uvicorn==0.53.0
 celery==5.7.0
 redis==8.2.0
+psycopg[binary]==3.3.9

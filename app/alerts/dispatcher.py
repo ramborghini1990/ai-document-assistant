@@ -2,9 +2,9 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from datetime import date
-from app.config import ALERT_MAX_OVERDUE_DAYS
+from app.config import ALERT_MAX_OVERDUE_DAYS, get_database_url
 from app.alerts.store import (
     get_active_deadlines,
     get_active_recipients,
@@ -32,12 +32,24 @@ class DispatchReadiness:
     pending: int             # (alert, recipient) pairs not sent yet on a configured channel
 
 
-def check_dispatch_readiness(today: Optional[date] = None) -> DispatchReadiness:
+def _active_deadlines(deadlines: Optional[Sequence[Mapping[str, Any]]]) -> List[Dict[str, Any]]:
+    """The rows to scan. The services pass the ones read through `repos.deadlines.list_active`; without them the
+    legacy SQLite table is read, which PostgreSQL mode never fills: refusing is better than finding nothing."""
+    if deadlines is not None:
+        return [dict(d) for d in deadlines]
+    if get_database_url() is not None:
+        raise RuntimeError("DATABASE_URL is set: pass the deadlines read through repos.deadlines.list_active "
+                           "(the SQLite deadlines table is not used in PostgreSQL mode).")
+    return get_active_deadlines()
+
+
+def check_dispatch_readiness(today: Optional[date] = None, *,
+                             deadlines: Optional[Sequence[Mapping[str, Any]]] = None) -> DispatchReadiness:
     """
     Dry diagnosis of `dispatch_alerts(dry_run=False)`: no message is sent and nothing is written. Every reason that makes a
     dispatch a silent no-op is reported, so the UI can explain it instead of just disabling the button.
     """
-    deadlines = get_active_deadlines()
+    deadlines = _active_deadlines(deadlines)
     alerts = scan_deadlines(deadlines, today=today)
     rec_email = get_active_recipients(channel="email")
     rec_sms = get_active_recipients(channel="sms")
@@ -114,14 +126,15 @@ def dispatch_alerts(
     today: Optional[date] = None,
     dry_run: bool = False,
     errors: Optional[List[str]] = None,
+    *,
+    deadlines: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, int]:
     """
     اجرای کامل فرآیند اسکن و توزیع هشدارها.
     خروجی: دیکشنری تعداد هشدارهای ارسال‌شده، شبیه‌سازی‌شده و رد شده.
     `errors` (optional list) receives one readable line per failed send, so a caller can show WHY something failed.
     """
-    deadlines = get_active_deadlines()
-    alerts = scan_deadlines(deadlines, today=today)
+    alerts = scan_deadlines(_active_deadlines(deadlines), today=today)
 
     recipients_email = get_active_recipients(channel="email")
     recipients_sms = get_active_recipients(channel="sms")

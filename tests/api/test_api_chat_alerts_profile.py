@@ -192,7 +192,7 @@ def test_unconfigured_channel_is_counted_simulated_never_sent(due_alert, client,
     from app.alerts.dispatcher import DispatchReadiness
     from app.services import alerts as alerts_service
     permissive = DispatchReadiness(True, (), (), 2, 2, 1, 0, False, False, 2)
-    monkeypatch.setattr(alerts_service, "check_dispatch_readiness", lambda today=None: permissive)
+    monkeypatch.setattr(alerts_service, "check_dispatch_readiness", lambda today=None, deadlines=None: permissive)
     res = client.post("/v1/alerts/dispatch", params={"dry_run": "false"}, headers=REVIEWER)
     assert res.status_code == 200 and res.json()["dry_run"] is False
     assert res.json()["stats"]["simulated"] >= 1 and res.json()["stats"]["sent_email"] == 0

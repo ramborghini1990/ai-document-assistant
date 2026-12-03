@@ -10,7 +10,7 @@ This document defines the non-negotiable architectural invariants, development w
 - **UI & Presentation:** Streamlit (Single-page enterprise dashboard layout in `app/ui/`)
 - **AI Core:** Google Gemini API via official `google-genai` SDK (`gemini-3.6-flash` default)
 - **Vector Database:** ChromaDB (Isolated persistent collections in `chroma_data/`, per-document filtering)
-- **Relational Storage:** SQLite (WAL mode, parameterized queries, dynamic path via `app.config.get_db_path()`)
+- **Relational Storage:** SQLite by default (WAL mode, parameterized queries, dynamic path via `app.config.get_db_path()`); PostgreSQL for the repositories when `DATABASE_URL` is set (`psycopg` 3, ADR 0004)
 - **Document Ingestion:** PyMuPDF (`pymupdf`/fitz), `python-docx`, `openpyxl`, `Pillow`
 - **Charts:** `matplotlib` (Agg, `app/reporting/charts.py` only) — PNG bytes embedded in Excel/Word
 - **Testing:** Pytest with clean temporary database isolation (`tests/conftest.py`)
@@ -38,13 +38,14 @@ This document defines the non-negotiable architectural invariants, development w
 - SQLite must always be accessed with dynamic path resolution via `app.config.get_db_path()`.
 - Use context managers with scoped connections to prevent database lockups (`sqlite3.OperationalError: database is locked`).
 - Never touch `assistant.db` during automated testing; tests must strictly use the `isolated_database` fixture in `tests/conftest.py`.
+- PostgreSQL is reached only through `app/storage/pg_connection.py`. Tests remove `DATABASE_URL`; a real server is used only through `TEST_DATABASE_URL`.
 
 ### 🔴 Principle 5: Alerts & Notification Safeguards
 - Unconfigured notification clients (`notifiers.configured == False`) must count under `stats["simulated"]` and **MUST NOT** log `status = 'sent'` in `alert_logs`.
 - Document removal must evict records and deactivate deadlines (`deactivate_deadlines_for_document`, `deactivate_missing_deadlines`).
 
 ### 🔴 Principle 6: Test-Driven Stability & Zero Regressions
-- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 1001/1001 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
+- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 1272/1272 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
 - Any new architectural feature or bug fix must be accompanied by offline unit/integration tests in `tests/`.
 
 ---
@@ -66,7 +67,7 @@ ai-document-assistant/
 │   ├── rag/                    # Multi-format loaders, chunker, embeddings, vectorstore
 │   ├── reporting/              # Scoped Excel/Word exporters & Platform 4-sheet Excel engine
 │   ├── services/               # Application use-cases (ingestion, extraction, review, reports, alerts, chat)
-│   ├── storage/                # Tenant-scoped repositories & append-only review audit trail
+│   ├── storage/                # Tenant-scoped repositories (SQLite / PostgreSQL) & append-only review audit trail
 │   └── ui/                     # Streamlit frontend & custom enterprise theme
 ├── assistant.db                # Local SQLite database (WAL mode)
 ├── chroma_data/                # Local ChromaDB persistent vector storage

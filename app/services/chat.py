@@ -16,7 +16,7 @@ from app.storage.errors import NotFound
 
 def start_session(ctx: ServiceContext) -> Tuple[str, str]:
     """A new anonymous user and its first conversation. Returns (user_id, conversation_id)."""
-    user_id = adapters.create_user()
+    user_id = ctx.repos.users.create(tenant_id=ctx.tenant_id)
     return user_id, adapters.create_conversation(user_id)
 
 

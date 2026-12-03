@@ -1,38 +1,15 @@
 """SQLite `ExtractionRepository`: one `ExtractionResult` per (tenant, document, schema), stored as given."""
 from __future__ import annotations
 
-import json
-import uuid
-from typing import Any, List, Optional, Tuple
+from typing import List, Optional
 
-from app.domain.models import ExtractionResult, Record
+from app.domain.models import ExtractionResult
+from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.connection import connection
 from app.storage.errors import NotFound
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
-
-
-def _dumps(owner: str, value: Any) -> str:
-    try:
-        return json.dumps(value, allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{owner} is not JSON-serialisable: {exc}") from None
-
-
-def _prepare_records(document_id: str, result: ExtractionResult) -> List[Tuple[str, int, Optional[str], Optional[int], str]]:
-    """Validate every record before anything is written; returns (id, position, record_key, page, json)."""
-    rows: List[Tuple[str, int, Optional[str], Optional[int], str]] = []
-    for index, record in enumerate(result.records):
-        if not isinstance(record, Record):
-            raise ValueError(f"records[{index}] must be a Record")
-        if record.source_document_id is None:
-            raise ValueError(f"records[{index}].source_document_id is missing: stamp the upload id before saving")
-        if record.source_document_id != document_id:
-            raise ValueError(f"records[{index}].source_document_id does not match document_id {document_id!r}")
-        payload = _dumps(f"records[{index}]", record.to_dict())
-        rows.append((str(uuid.uuid4()), index, record.record_key, record.source_page, payload))
-    return rows
 
 
 class SqliteExtractionRepository:
@@ -46,10 +23,8 @@ class SqliteExtractionRepository:
         if not isinstance(result, ExtractionResult):
             raise ValueError("result must be an ExtractionResult")
         schema = require_text("save_result", "schema", result.schema)
-        rows = _prepare_records(document_id, result)
-        errors = None if result.errors is None else _dumps("errors", dict(result.errors))
-        processed = None if result.processed_documents is None else _dumps(
-            "processed_documents", list(result.processed_documents))
+        prepared = prepare.records(document_id, result)
+        errors, processed = prepare.result_head(result)
         saved_at = format_timestamp(self._clock())
         with connection() as conn:
             doc = conn.execute("SELECT removed_at FROM documents WHERE id = ? AND tenant_id = ?",
@@ -69,7 +44,8 @@ class SqliteExtractionRepository:
             conn.executemany(
                 "INSERT INTO extraction_records (id, tenant_id, document_id, schema_name, position, record_key, "
                 "source_page, record_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [(rid, tenant, document_id, schema, pos, key, page, payload) for rid, pos, key, page, payload in rows],
+                [(rid, tenant, document_id, schema, pos, key, page, payload)
+                 for rid, pos, key, page, payload in prepared],
             )
 
     def load_result(self, document_id: str, schema: str, *,
@@ -84,23 +60,10 @@ class SqliteExtractionRepository:
                 "WHERE document_id = ? AND schema_name = ? AND tenant_id = ?", scope).fetchone()
             if head is None:
                 return None
-            rows = conn.execute(
+            found = conn.execute(
                 "SELECT id, record_json FROM extraction_records "
                 "WHERE document_id = ? AND schema_name = ? AND tenant_id = ? ORDER BY position ASC", scope).fetchall()
-        records: List[Record] = []
-        for row in rows:
-            owner = f"extraction_records[{row['id']}]"
-            try:
-                records.append(Record.from_dict(json.loads(row["record_json"])))
-            except ValueError as exc:                  # json.JSONDecodeError is a ValueError too
-                raise ValueError(f"{owner}: {exc}") from None
-        try:
-            errors = None if head["errors_json"] is None else json.loads(head["errors_json"])
-            processed = None if head["processed_json"] is None else tuple(json.loads(head["processed_json"]))
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"extraction_results[{document_id}/{schema}]: {exc}") from None
-        return ExtractionResult(schema=schema, module_id=head["module_id"], records=tuple(records),
-                                errors=errors, processed_documents=processed)
+        return rows.to_result(document_id, schema, head, found)
 
     def list_schemas(self, document_id: str, *, tenant_id: Optional[str] = None) -> List[str]:
         tenant = resolve_tenant(tenant_id)

@@ -95,10 +95,10 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **LLM & Vision** | Google Gemini 3.6 Flash | Multimodal text generation, Vision OCR, and JSON schema extraction |
 | **Vector Embeddings** | Gemini Embedding 001 | 768-dimensional semantic embeddings |
 | **Vector Store** | ChromaDB | Persistent local vector store configured with Cosine similarity |
-| **Relational Database** | SQLite (`sqlite3`) | Users, conversations, company tenant profiles, deadlines, and alert logs (WAL mode) |
+| **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, documents, results, audit trail, deadlines, jobs and users move to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1001/1001 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1272/1272 passing) |
 
 ---
 
@@ -248,6 +248,13 @@ Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, li
 `X-Tenant-ID` (optional, defaults to `DEFAULT_TENANT_ID`) and `X-Reviewer-ID` (required for writes) headers. They are
 **unauthenticated claims**: bind to localhost or run behind a trusted gateway (see `docs/adr/0002-api-adapter.md`).
 `API_MAX_UPLOAD_BYTES` caps an upload (default 25 MiB).
+
+#### Optional: PostgreSQL backend
+Set `DATABASE_URL=postgresql://user:password@host:5432/database` (PostgreSQL 14+) for the app, the API and the
+workers; unset means SQLite. Tables are created at startup. Conversations, the company profile, alert recipients
+and the alert log stay in the SQLite file. **Existing SQLite data is not migrated**: switching a live install stops
+the alerts of the deadlines it already holds. See `docs/adr/0004-postgres-storage.md` (it also gives the command
+for the opt-in contract tests against a real server, verified on PostgreSQL 16).
 
 ### 4. Run System Healthcheck
 Verify registry schemas, SQLite tables, and the complete test suite:

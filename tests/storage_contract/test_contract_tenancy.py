@@ -1,0 +1,138 @@
+"""ADR-012 on every backend and every repository method: a blank tenant raises, `None` is the default tenant, and a
+row of another tenant is "not found" and never changed."""
+import inspect
+from types import SimpleNamespace
+
+import pytest
+
+from app.domain.jobs import JobStatus
+from app.storage import protocols
+from app.storage.errors import DeadlineIdConflict, DocumentIdConflict, NotFound
+from contract_support import edit, result
+
+REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protocols.ExtractionRepository,
+                "reviews": protocols.ReviewRepository, "deadlines": protocols.DeadlineRepository,
+                "jobs": protocols.JobRepository, "users": protocols.UserDirectory}
+
+
+def _upsert(r, s, t):
+    return r.deadlines.upsert(s.deadline_id, "m", "s", "f", "d", "2027-01-31", [30], source_document_id=s.doc,
+                              tenant_id=t)
+
+
+def _foreign_add(r, s, t):
+    r.users.ensure(s.user, tenant_id=t)              # the user may exist here too; the document id is still taken
+    return r.documents.add(s.user, "altro.pdf", document_id=s.doc, tenant_id=t)
+
+
+def _stale(r, s, t):
+    return r.jobs.fail_if_stale(s.job, status=JobStatus.QUEUED, older_than_seconds=0, error_code="expired",
+                                error_message="m", tenant_id=t)
+
+
+#: method -> (call, what another tenant must get: an exception type, a value, or a predicate)
+CALLS = {
+    "users.create": (lambda r, s, t: r.users.create(tenant_id=t), lambda got: isinstance(got, str)),
+    "users.ensure": (lambda r, s, t: r.users.ensure(s.user, tenant_id=t), None),
+    "documents.add": (_foreign_add, DocumentIdConflict),
+    "documents.get": (lambda r, s, t: r.documents.get(s.doc, tenant_id=t), None),
+    "documents.list_documents": (lambda r, s, t: r.documents.list_documents(tenant_id=t), []),
+    "documents.mark_removed": (lambda r, s, t: r.documents.mark_removed(s.doc, tenant_id=t), NotFound),
+    "documents.save_pages": (lambda r, s, t: r.documents.save_pages(s.doc, [{"page_number": 1, "text": "x"}],
+                                                                    tenant_id=t), NotFound),
+    "documents.get_pages": (lambda r, s, t: r.documents.get_pages(s.doc, tenant_id=t), ()),
+    "extractions.save_result": (lambda r, s, t: r.extractions.save_result(s.doc, result(s.doc), tenant_id=t), NotFound),
+    "extractions.load_result": (lambda r, s, t: r.extractions.load_result(s.doc, "schema_x", tenant_id=t), None),
+    "extractions.list_schemas": (lambda r, s, t: r.extractions.list_schemas(s.doc, tenant_id=t), []),
+    "extractions.delete_for_document": (lambda r, s, t: r.extractions.delete_for_document(s.doc, tenant_id=t), 0),
+    "reviews.record_edits": (lambda r, s, t: r.reviews.record_edits(s.doc, [edit()], reviewer_id="rev", tenant_id=t),
+                             NotFound),
+    "reviews.list_events": (lambda r, s, t: r.reviews.list_events(s.doc, tenant_id=t), []),
+    "deadlines.upsert": (_upsert, DeadlineIdConflict),
+    "deadlines.list_active": (lambda r, s, t: r.deadlines.list_active(tenant_id=t), []),
+    "deadlines.deactivate_for_document": (lambda r, s, t: r.deadlines.deactivate_for_document(s.doc, tenant_id=t), 0),
+    "deadlines.deactivate_missing": (lambda r, s, t: r.deadlines.deactivate_missing([], [s.doc], tenant_id=t), 0),
+    "deadlines.deactivate_all": (lambda r, s, t: r.deadlines.deactivate_all(tenant_id=t), 0),
+    # the one deliberate cross-tenant answer: how many active deadlines the caller does not see, and nothing else
+    "deadlines.count_active_other_tenants": (
+        lambda r, s, t: r.deadlines.count_active_other_tenants(tenant_id=t), 1),
+    "jobs.create": (lambda r, s, t: r.jobs.create("kind", "rev", {}, tenant_id=t),
+                    lambda got: got.status is JobStatus.QUEUED),
+    "jobs.get": (lambda r, s, t: r.jobs.get(s.job, tenant_id=t), None),
+    "jobs.list_jobs": (lambda r, s, t: r.jobs.list_jobs(tenant_id=t), []),
+    "jobs.claim_running": (lambda r, s, t: r.jobs.claim_running(s.job, tenant_id=t), False),
+    "jobs.update_progress": (lambda r, s, t: r.jobs.update_progress(s.job, 1, 2, tenant_id=t), False),
+    "jobs.mark_succeeded": (lambda r, s, t: r.jobs.mark_succeeded(s.job, {}, tenant_id=t), False),
+    "jobs.mark_failed": (lambda r, s, t: r.jobs.mark_failed(s.job, "c", "m", tenant_id=t), False),
+    "jobs.fail_if_stale": (_stale, False),
+}
+
+
+def _seed(backend, tenant):
+    r = backend.repos
+    user = backend.user(tenant)
+    doc = r.documents.add(user, "doc.pdf", tenant_id=tenant).document_id
+    r.documents.save_pages(doc, [{"page_number": 1, "text": "testo"}], tenant_id=tenant)
+    r.extractions.save_result(doc, result(doc), tenant_id=tenant)
+    r.reviews.record_edits(doc, [edit()], reviewer_id="rev", tenant_id=tenant)
+    r.deadlines.upsert(f"dl-{doc}", "m", "s", "f", "d", "2027-01-31", [30], source_document_id=doc, tenant_id=tenant)
+    job = r.jobs.create("kind", "rev", {}, tenant_id=tenant).job_id
+    return SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job)
+
+
+def _snapshot(backend, s, tenant):
+    r = backend.repos
+    return (r.documents.get(s.doc, tenant_id=tenant), r.documents.get_pages(s.doc, tenant_id=tenant),
+            r.extractions.load_result(s.doc, "schema_x", tenant_id=tenant), r.reviews.list_events(s.doc, tenant_id=tenant),
+            r.deadlines.list_active(tenant_id=tenant), r.jobs.get(s.job, tenant_id=tenant))
+
+
+@pytest.mark.offline
+def test_the_call_table_covers_every_protocol_method():
+    declared = {f"{prefix}.{name}" for prefix, proto in REPOSITORIES.items()
+                for name, _ in inspect.getmembers(proto, inspect.isfunction) if not name.startswith("_")}
+    assert declared == set(CALLS)
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(CALLS))
+def test_blank_tenant_raises_on_every_method(backend, method):
+    s = _seed(backend, "a")
+    for blank in ("", "   "):
+        with pytest.raises(ValueError, match="tenant_id"):
+            CALLS[method][0](backend.repos, s, blank)
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(CALLS))
+def test_none_tenant_resolves_to_the_default_tenant_on_every_method(backend, method, monkeypatch):
+    monkeypatch.setenv("DEFAULT_TENANT_ID", "casa")
+    s = _seed(backend, "casa")
+    call = CALLS[method][0]
+    if method == "documents.add":
+        assert backend.repos.documents.add(s.user, "n.pdf").tenant_id == "casa"
+        return
+    got = call(backend.repos, s, None)
+    if method in ("documents.get", "extractions.load_result", "jobs.get"):
+        assert got is not None
+    if method.endswith(("list_documents", "get_pages", "list_schemas", "list_events", "list_active", "list_jobs")):
+        assert got
+    if method in ("jobs.claim_running", "jobs.mark_failed"):
+        assert got is True
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(CALLS))
+def test_another_tenants_row_is_not_found_on_every_method(backend, method):
+    s = _seed(backend, "a")
+    before = _snapshot(backend, s, "a")
+    call, expected = CALLS[method]
+    backend.clock.advance(60)
+    if isinstance(expected, type) and issubclass(expected, Exception):
+        with pytest.raises(expected):
+            call(backend.repos, s, "b")
+    elif callable(expected):
+        assert expected(call(backend.repos, s, "b"))
+    else:
+        assert call(backend.repos, s, "b") == expected
+    assert _snapshot(backend, s, "a") == before

@@ -15,6 +15,22 @@ from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue
 
 
+# ----------------------------------------------------------------------------- users
+class UserDirectory(Protocol):
+    """The ids that may own documents. Not a sixth data repository: it holds opaque ids only, until SSO / RBAC.
+
+    PostgreSQL scopes users per tenant. The legacy SQLite `users` table has no tenant column yet (ADR 0004): there the
+    tenant is validated and ignored."""
+
+    def create(self, *, tenant_id: Optional[str] = None) -> str:
+        """Register a new anonymous user (uuid4) and return its id."""
+        ...
+
+    def ensure(self, user_id: str, *, tenant_id: Optional[str] = None) -> None:
+        """Register a caller-supplied id; a no-op when it exists. `ValueError` for a blank id (never defaulted)."""
+        ...
+
+
 # ----------------------------------------------------------------------------- documents
 @dataclass(frozen=True)
 class StoredDocument:
@@ -189,6 +205,13 @@ class DeadlineRepository(Protocol):
 
     def deactivate_all(self, *, tenant_id: Optional[str] = None) -> int:
         """Tenant-scoped replacement of the global `deactivate_all_deadlines`."""
+        ...
+
+    def count_active_other_tenants(self, *, tenant_id: Optional[str] = None) -> int:
+        """How many active deadlines this tenant does not see (other tenants', and legacy rows with none).
+
+        The one deliberate cross-tenant answer: a number and nothing else, so that a dispatch limited to one tenant
+        can report what it skips (ADR 0004)."""
         ...
 
 

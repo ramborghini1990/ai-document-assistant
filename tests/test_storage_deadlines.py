@@ -267,3 +267,13 @@ def test_document_removal_composition_leaves_no_active_deadline(repo):
     docs.mark_removed(doc.document_id, tenant_id="t1")
     repo.deactivate_for_document(doc.document_id, tenant_id="t1")
     assert _active_ids(repo) == ["dl-2"]
+
+
+@pytest.mark.offline
+def test_a_legacy_row_without_a_tenant_counts_as_not_visible():
+    from app.alerts.store import upsert_deadline
+    from app.storage.sqlite_deadlines import SqliteDeadlineRepository
+
+    upsert_deadline("legacy", "m", "s", "f", "d", "2027-01-31", [30])            # no tenant until the next stamp
+    repo = SqliteDeadlineRepository()
+    assert repo.list_active() == [] and repo.count_active_other_tenants() == 1

@@ -1,0 +1,182 @@
+"""Input validation shared by every repository backend. Each function validates a whole input before any
+transaction opens and returns the values to store; it rejects, it never repairs or guesses."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import date
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from app.domain.models import ExtractionResult, FieldValue, Record
+from app.storage.protocols import ReviewEdit
+from app.storage.validation import require_text
+
+MAX_LIST_LIMIT = 1000
+_PAGE_KEYS = ("page_number", "text")
+
+PageRow = Tuple[int, int, str, str]                                    # page_index, page_number, text, extra_json
+RecordRow = Tuple[str, int, Optional[str], Optional[int], str]         # id, position, record_key, page, record_json
+
+
+def dumps(owner: str, value: Any) -> str:
+    try:
+        return json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{owner} is not JSON-serialisable: {exc}") from None
+
+
+def json_object(owner: str, value: Any) -> str:
+    """The JSON text of a mapping; anything else is rejected."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{owner} must be a mapping")
+    return dumps(owner, dict(value))
+
+
+def count(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
+def list_limit(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_LIST_LIMIT:
+        raise ValueError(f"limit must be an integer between 1 and {MAX_LIST_LIMIT}")
+    return value
+
+
+def pages(value: object) -> List[PageRow]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("pages must be a non-empty list of page mappings")
+    out: List[PageRow] = []
+    seen: set[int] = set()
+    for index, page in enumerate(value):
+        if not isinstance(page, Mapping) or not all(isinstance(k, str) for k in page):
+            raise ValueError(f"pages[{index}] must be a mapping with str keys")
+        text = page.get("text")
+        if not isinstance(text, str):
+            raise ValueError(f"pages[{index}].text must be a str")
+        number = page.get("page_number")
+        if isinstance(number, bool) or not isinstance(number, int):
+            raise ValueError(f"pages[{index}].page_number must be an int")
+        if number in seen:
+            raise ValueError(f"pages[{index}].page_number {number} is a duplicate")
+        seen.add(number)
+        extra: Dict[str, Any] = {k: v for k, v in page.items() if k not in _PAGE_KEYS}
+        for key, item in extra.items():
+            try:
+                json.dumps(item, allow_nan=False)
+            except (TypeError, ValueError):
+                raise ValueError(f"pages[{index}].{key} is not JSON-serialisable") from None
+        out.append((index, number, text, json.dumps(extra, allow_nan=False)))
+    return out
+
+
+def records(document_id: str, result: ExtractionResult) -> List[RecordRow]:
+    """Every record must already carry the upload id; it is never stamped here."""
+    out: List[RecordRow] = []
+    for index, record in enumerate(result.records):
+        if not isinstance(record, Record):
+            raise ValueError(f"records[{index}] must be a Record")
+        if record.source_document_id is None:
+            raise ValueError(f"records[{index}].source_document_id is missing: stamp the upload id before saving")
+        if record.source_document_id != document_id:
+            raise ValueError(f"records[{index}].source_document_id does not match document_id {document_id!r}")
+        payload = dumps(f"records[{index}]", record.to_dict())
+        out.append((str(uuid.uuid4()), index, record.record_key, record.source_page, payload))
+    return out
+
+
+def result_head(result: ExtractionResult) -> Tuple[Optional[str], Optional[str]]:
+    """(errors_json, processed_json) of a result."""
+    errors = None if result.errors is None else dumps("errors", dict(result.errors))
+    processed = None if result.processed_documents is None else dumps(
+        "processed_documents", list(result.processed_documents))
+    return errors, processed
+
+
+def _opt_text(owner: str, name: str, value: object) -> Optional[str]:
+    return None if value is None else require_text(owner, name, value)
+
+
+def _field_value(owner: str, value: FieldValue) -> str:
+    return dumps(owner, value.to_dict())
+
+
+def review_edit(index: int, edit: object) -> Tuple[ReviewEdit, Optional[str], str]:
+    """(edit, old_json, new_json) of one audit entry."""
+    owner = f"edits[{index}]"
+    if not isinstance(edit, ReviewEdit):
+        raise ValueError(f"{owner} must be a ReviewEdit")
+    require_text(owner, "schema_name", edit.schema_name)
+    require_text(owner, "field_name", edit.field_name)
+    _opt_text(owner, "module_id", edit.module_id)
+    _opt_text(owner, "record_key", edit.record_key)
+    _opt_text(owner, "reason", edit.reason)
+    page = edit.source_page
+    if page is not None and (isinstance(page, bool) or not isinstance(page, int)):
+        raise ValueError(f"{owner}.source_page must be an int or None")
+    if not isinstance(edit.new_value, FieldValue):
+        raise ValueError(f"{owner}.new_value must be a FieldValue")
+    if edit.old_value is not None and not isinstance(edit.old_value, FieldValue):
+        raise ValueError(f"{owner}.old_value must be a FieldValue or None")
+    if edit.old_value == edit.new_value:
+        raise ValueError(f"{owner} is unchanged (old_value equals new_value): nothing to audit")
+    old_json = None if edit.old_value is None else _field_value(f"{owner}.old_value", edit.old_value)
+    return edit, old_json, _field_value(f"{owner}.new_value", edit.new_value)
+
+
+def review_edits(edits: object) -> List[Tuple[ReviewEdit, Optional[str], str]]:
+    if isinstance(edits, (str, bytes)) or not isinstance(edits, (list, tuple)) or not edits:
+        raise ValueError("edits must be a non-empty list of ReviewEdit")
+    return [review_edit(i, e) for i, e in enumerate(edits)]
+
+
+def iso_date(owner: str, value: object) -> str:
+    """Exactly `YYYY-MM-DD` and a real calendar date (`fromisoformat` alone also accepts other shapes)."""
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    raise ValueError(f"{owner}.due_date must be an ISO date YYYY-MM-DD")
+
+
+def thresholds(owner: str, value: object) -> List[int]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"{owner}.thresholds must be a list of non-negative ints")
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+            raise ValueError(f"{owner}.thresholds must be a list of non-negative ints")
+    return list(value)
+
+
+def scope_ids(owner: str, name: str, values: object) -> List[str]:
+    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+        raise ValueError(f"{owner}.{name} must be an iterable of non-empty strings")
+    out = list(values)
+    for item in out:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{owner}.{name} must contain only non-empty strings")
+    return out
+
+
+def deadline(deadline_id: str, module_id: str, schema_name: str, field_name: str, description: str, due_date: str,
+             limits: object, source_document: Optional[str], source_page: Optional[int],
+             source_document_id: Optional[str]) -> str:
+    """Validate a deadline upsert; returns the thresholds as JSON text."""
+    owner = "upsert"
+    require_text(owner, "deadline_id", deadline_id)
+    require_text(owner, "module_id", module_id)
+    require_text(owner, "schema_name", schema_name)
+    require_text(owner, "field_name", field_name)
+    require_text(owner, "description", description)
+    iso_date(owner, due_date)
+    checked = thresholds(owner, limits)
+    if source_document is not None and not isinstance(source_document, str):
+        raise ValueError(f"{owner}.source_document must be a str or None")
+    if source_page is not None and (isinstance(source_page, bool) or not isinstance(source_page, int)):
+        raise ValueError(f"{owner}.source_page must be an int or None")
+    if source_document_id is not None:
+        require_text(owner, "source_document_id", source_document_id)
+    return json.dumps(checked)

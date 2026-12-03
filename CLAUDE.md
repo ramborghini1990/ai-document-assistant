@@ -9,11 +9,11 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 1001 tests green / mypy strict clean on 80 files (4 gate steps).
-- Active phase: **Phase 2** (ADRs `0001` service layer, `0002` API adapter, `0003` background jobs in `docs/adr/`).
-  Prep Steps 1-5 done. **FastAPI adapter done** (`api/`, tenant-aware `/v1`; headers are unauthenticated claims).
-  **Background jobs done** (`jobs` table, `/v1/jobs` 202 + polling; `worker/` Celery + Redis only when
-  `JOB_BACKEND=celery`, default in-process `thread`). Next: Postgres.
+  1 fallback / 1272 tests green / mypy strict clean on 91 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001`-`0004` in `docs/adr/`). Done: service layer, FastAPI adapter (`api/`, tenant-aware
+  `/v1`; headers are unauthenticated claims), background jobs (`/v1/jobs`; `thread` default, Celery optional).
+- **PostgreSQL backend done** (`DATABASE_URL`, default SQLite); live contract suite verified on PostgreSQL 16
+  (2026-12-03, ADR 0004). Next: SQLite → PostgreSQL data migration.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read
   phase numbers from it.
@@ -21,6 +21,7 @@
 ## 2. Commands
 - Full gate (must exit 0 before any task is done): `python check_health.py`
 - Fast suite: `python -m pytest -q -p no:cacheprovider`
+- Real PostgreSQL contract leg (opt-in): set `TEST_DATABASE_URL`, run `python -m pytest tests/storage_contract -q`.
 - One file: `python -m pytest tests/test_pipeline.py -q -p no:cacheprovider`
 - Setup: `pip install -r requirements-dev.txt` (runtime pins live in `requirements.txt`; tools in the dev file).
 - Lint/types: `ruff check app tests` (minimal rule set, 54 legacy findings pending) · `mypy` (strict; targets from
@@ -36,7 +37,7 @@ app/ui/  api/  worker/          presentation & transport  → may import service
 app/services/                   use-cases                 → domain + storage + providers
 app/extraction/ app/alerts/ app/reporting/ app/rag/      domain (pure)
 app/domain/                     typed models (frozen dataclasses, stdlib only, import nothing from app/)
-app/storage/                    repositories (SQLite now, Postgres later)
+app/storage/                    repositories (SQLite default, PostgreSQL via DATABASE_URL)
 app/ai/providers/               model access (the ONLY place a model SDK/HTTP client is imported)
 schemas/*.json                  domain configuration (fields, routing, alerts, layout, analytics)
 ```

@@ -2,18 +2,23 @@
 
 Loaded when Claude reads or edits files in this folder.
 
-- Repositories are the only place SQL for documents, pages, extraction results, review events, deadlines and
-  background jobs lives. Protocols are in `protocols.py`; SQLite implementations are `sqlite_*.py`; `factory.py` assembles them.
-- Imports: stdlib, `app.config`, `app.domain` and `app.storage` only (a test enforces it). Never `streamlit`,
-  `fastapi`, a model SDK, `app.extraction`, `app.alerts` or `app.ui`. No schema, module or field name in a string
+- Repositories are the only place SQL for documents, pages, extraction results, review events, deadlines,
+  background jobs and users lives. Protocols are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
+  (ADR 0004); `factory.build_repositories()` picks the set from `DATABASE_URL`.
+- Two backends, one behaviour: validate in `prepare.py`, map rows in `rows.py` (never a private copy), and add every
+  behaviour to `tests/storage_contract/`. A new Protocol method needs a row in `CALLS` there.
+- Imports: stdlib, `app.config`, `app.domain` and `app.storage` only (a test enforces it), plus `psycopg` in `pg_*.py`
+  only, imported inside a function in `pg_connection.py`. Never `streamlit`, `fastapi`, a model SDK, `app.extraction`, `app.alerts` or `app.ui`. No schema, module or field name in a string
   literal: they are opaque values here, and validating them against the registry is the service's job.
 - Every public method takes keyword-only `tenant_id: Optional[str] = None` (ADR-012). `None` resolves to the
   configured default tenant; a blank value raises. A row of another tenant is "not found" and is never
-  overwritten (`NotFound`, `DocumentIdConflict`, `DeadlineIdConflict`). A test checks this on every method.
+  overwritten (`NotFound`, `DocumentIdConflict`, `DeadlineIdConflict`). A test checks this on every method. The only
+  cross-tenant answer is the number returned by `DeadlineRepository.count_active_other_tenants`; never add one that
+  returns rows, ids or tenant names.
 - Identity is `document_id`. `filename` / `source_document` are display names and never a lookup key. An empty
   id scope means "nothing", never "everything".
-- SQL: scoped connections from `connection.py` only (resolves `get_db_path()` per call, foreign keys on,
-  commit / rollback / close), `?` parameters for every value, UUID ids, ISO dates, UTC ISO timestamps with an
+- SQL: scoped connections only: `connection.py` (SQLite; `get_db_path()` per call, foreign keys on) or
+  `pg_connection.py` (`DATABASE_URL` per call), both commit / rollback / close; `?` / `%s` parameters for every value, UUID ids, ISO dates, UTC ISO timestamps with an
   offset from an injectable `Clock`. Validate all input before opening the transaction.
 - Store and return, never compute: no recalculation, no status change, no repair. Reads are strict (`from_dict`)
   and raise `ValueError` naming the row and key. `review_events` is append-only (triggers); do not add an update
@@ -21,5 +26,6 @@ Loaded when Claude reads or edits files in this folder.
 - `jobs` (ADR 0003): every state change is one conditional `UPDATE` that returns `False` when it does not apply
   (wrong status, unknown id, another tenant), and a terminal job never changes. Kinds and codes are opaque strings here;
   only the status is checked (`app.domain.jobs.JobStatus`). Params and results are JSON objects, never bytes.
-- New table or column: additive only, in `schema.py` (`ensure_storage_tables`), with a test in
-  `tests/test_storage_schema.py`. Tests use the `isolated_database` fixture, never `assistant.db`.
+- New table or column: additive only, in both `schema.py` (`ensure_storage_tables`) and `pg_schema.py`
+  (`CREATE TABLE IF NOT EXISTS` does not add a column to an existing table), with tests in
+  `tests/test_storage_schema.py` and `tests/test_storage_pg_schema.py`. Tests use the `isolated_database` fixture, never `assistant.db`.

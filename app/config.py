@@ -4,6 +4,7 @@ Loads environment variables and exposes unified settings with production default
 """
 import os
 from pathlib import Path
+from typing import Optional
 from dotenv import load_dotenv
 
 # بارگذاری خودکار متغیرهای محیطی از فایل .env در ریشه پروژه
@@ -27,6 +28,23 @@ ALERT_MAX_OVERDUE_DAYS: int = int(os.getenv("ALERT_MAX_OVERDUE_DAYS", "30"))
 def get_db_path() -> str:
     """دریافت پویای مسیر فایل دیتابیس با اولویت متغیر محیطی ASSISTANT_DB_PATH."""
     return os.getenv("ASSISTANT_DB_PATH", "assistant.db")
+
+
+POSTGRES_SCHEMES = ("postgresql://", "postgres://")
+
+
+def get_database_url() -> Optional[str]:
+    """`DATABASE_URL`: unset means SQLite (`get_db_path()`); a `postgresql://` URL selects the PostgreSQL backend.
+
+    Read on every call. A blank or unsupported value is a configuration error, never a silent fallback to SQLite.
+    The value is never put in an error message, because it can carry a password.
+    """
+    value = os.getenv("DATABASE_URL")
+    if value is None:
+        return None
+    if not value.startswith(POSTGRES_SCHEMES):
+        raise ValueError("DATABASE_URL must start with postgresql:// or postgres:// (unset it to use SQLite).")
+    return value
 
 
 # --- Tenancy (ADR-012): a single-company on-prem install runs entirely under this tenant ---
