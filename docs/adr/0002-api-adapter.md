@@ -122,3 +122,7 @@ conversion.
 The "Installation-wide stores" decision is superseded by ADR 0007: alerts, company profile, chat and report exports
 are open to every tenant, each on its own rows; 403 `tenant_not_supported` no longer exists. The trust model above
 is unchanged, so this widens what an unauthenticated caller can do (ADR 0007, Consequences).
+
+## Addendum (2026-12-04): authentication
+The trust model is superseded by ADR 0009: by default every `/v1` call needs a verified bearer token. Trusting
+`X-Tenant-ID` / `X-Reviewer-ID` is now the explicit `AUTH_MODE=headers`, refused when `DATABASE_URL` is set.

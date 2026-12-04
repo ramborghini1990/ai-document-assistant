@@ -18,6 +18,13 @@ from app.alerts.store import ensure_alert_tables
 
 
 @pytest.fixture(autouse=True)
+def clean_auth_env(monkeypatch):
+    """`AUTH_*` from the shell or `.env` must never decide how the suite authenticates (ADR 0009)."""
+    for name in [n for n in os.environ if n.startswith("AUTH_")]:
+        monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
 def isolated_database(monkeypatch):
     """
     فیکسچر خودکار: برای تمام تست‌ها یک پایگاه داده موقت و ایزوله در حافظه/تمپ می‌سازد

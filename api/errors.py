@@ -14,9 +14,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.services.errors import (AmbiguousDocumentNames, AnswerFailed, DeadlineIdConflict, DispatchBlocked,
-                                 DocumentIdConflict, ExtractionFailed, InvalidRecipient, JobsUnavailable,
-                                 NoDocuments, NotFound, ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
+from app.services.errors import (AccessDenied, AmbiguousDocumentNames, AnswerFailed, AuthenticationFailed,
+                                 AuthUnavailable, DeadlineIdConflict, DispatchBlocked, DocumentIdConflict,
+                                 ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments, NotFound,
+                                 ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,9 @@ class ApiError(Exception):
 
 # (exception type, HTTP status, stable code). The types are unrelated, so the order does not matter.
 SERVICE_ERRORS: Sequence[Tuple[Type[Exception], int, str]] = (
+    (AuthenticationFailed, 401, "not_authenticated"),
+    (AccessDenied, 403, "access_denied"),
+    (AuthUnavailable, 503, "auth_unavailable"),
     (NotFound, 404, "not_found"),
     (NoDocuments, 404, "no_documents"),
     (UnreadableDocument, 422, "unreadable_document"),
@@ -51,8 +55,9 @@ SERVICE_ERRORS: Sequence[Tuple[Type[Exception], int, str]] = (
 )
 
 
-def error_response(status_code: int, code: str, message: str, details: Optional[Dict[str, Any]] = None) -> JSONResponse:
-    return JSONResponse(status_code=status_code,
+def error_response(status_code: int, code: str, message: str, details: Optional[Dict[str, Any]] = None,
+                   headers: Optional[Dict[str, str]] = None) -> JSONResponse:
+    return JSONResponse(status_code=status_code, headers=headers,
                         content={"error": {"code": code, "message": message, "details": details}})
 
 
@@ -70,7 +75,8 @@ async def _service_error(request: Request, exc: Exception) -> JSONResponse:
     for error_type, status_code, code in SERVICE_ERRORS:
         if isinstance(exc, error_type):
             details = {"blockers": list(exc.blockers)} if isinstance(exc, DispatchBlocked) else None
-            return error_response(status_code, code, str(exc), details)
+            headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
+            return error_response(status_code, code, str(exc), details, headers)
     return await _unexpected(request, exc)
 
 

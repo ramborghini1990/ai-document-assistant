@@ -3,6 +3,7 @@ Centralized Configuration Module.
 Loads environment variables and exposes unified settings with production defaults.
 """
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import urlsplit
@@ -167,3 +168,92 @@ def get_job_stale_seconds() -> int:
 def get_job_queue_ttl_seconds() -> int:
     """`JOB_QUEUE_TTL_SECONDS` (default 3600): a job still queued after this long is failed (`expired`)."""
     return _positive_int_env("JOB_QUEUE_TTL_SECONDS", 3600)
+
+
+# --- API authentication (ADR 0009). Read from the environment on every call, like `get_db_path`. ---
+AUTH_MODES = ("jwt", "headers")
+DEFAULT_AUTH_LEEWAY_SECONDS = 30
+MAX_AUTH_LEEWAY_SECONDS = 300
+
+
+def _optional_setting(name: str) -> Optional[str]:
+    """Unset is `None`; set but blank is a configuration error, never a silent fallback."""
+    value = os.getenv(name)
+    if value is not None and not value.strip():
+        raise ValueError(f"{name} is set but blank: unset it or give it a value.")
+    return value
+
+
+def get_auth_mode() -> str:
+    """`AUTH_MODE`: `jwt` (default, also when unset: bearer tokens are verified) or `headers` (explicit opt-in for tests
+    and a single-machine SQLite install: the identity headers are trusted)."""
+    value = os.getenv("AUTH_MODE")
+    if value is None:
+        return "jwt"
+    if value not in AUTH_MODES:
+        raise ValueError(f"AUTH_MODE must be one of {', '.join(AUTH_MODES)} (got {value!r}).")
+    return value
+
+
+@dataclass(frozen=True)
+class JwtSettings:
+    """What `AUTH_MODE=jwt` needs. Exactly one of `jwks_url` / `public_key_file`, and exactly one of `tenant_claim` /
+    `static_tenant_id`."""
+
+    issuer: str
+    audience: str
+    jwks_url: Optional[str]
+    public_key_file: Optional[Path]
+    algorithms: Tuple[str, ...]
+    tenant_claim: Optional[str]
+    static_tenant_id: Optional[str]
+    user_claim: str
+    role_claim: str
+    leeway_seconds: int
+
+
+def _required_auth_setting(name: str) -> str:
+    value = _optional_setting(name)
+    if value is None:
+        raise ValueError(f"{name} is required when AUTH_MODE=jwt (the default). For a local single-machine SQLite "
+                         "install, AUTH_MODE=headers is the explicit opt-out.")
+    return value
+
+
+def get_jwt_settings() -> JwtSettings:
+    """`AUTH_ISSUER`, `AUTH_AUDIENCE`, one of `AUTH_JWKS_URL` / `AUTH_PUBLIC_KEY_FILE`, `AUTH_ALGORITHMS` (`RS256`),
+    `AUTH_TENANT_CLAIM` (`tenant_id`) or `AUTH_STATIC_TENANT_ID`, `AUTH_USER_CLAIM` (`sub`), `AUTH_ROLE_CLAIM`
+    (`role`), `AUTH_LEEWAY_SECONDS` (30). A missing, blank or contradictory value is a configuration error."""
+    issuer = _required_auth_setting("AUTH_ISSUER")
+    audience = _required_auth_setting("AUTH_AUDIENCE")
+    jwks_url = _optional_setting("AUTH_JWKS_URL")
+    key_file = _optional_setting("AUTH_PUBLIC_KEY_FILE")
+    if (jwks_url is None) == (key_file is None):
+        raise ValueError("Set exactly one of AUTH_JWKS_URL and AUTH_PUBLIC_KEY_FILE.")
+    listed = _optional_setting("AUTH_ALGORITHMS")
+    algorithms = tuple(part.strip() for part in (listed if listed is not None else "RS256").split(","))
+    if not all(algorithms):
+        raise ValueError("AUTH_ALGORITHMS is a comma-separated list without empty entries.")
+    tenant_claim = _optional_setting("AUTH_TENANT_CLAIM")
+    static_tenant = _optional_setting("AUTH_STATIC_TENANT_ID")
+    if tenant_claim is not None and static_tenant is not None:
+        raise ValueError("Set only one of AUTH_TENANT_CLAIM and AUTH_STATIC_TENANT_ID.")
+    if tenant_claim is None and static_tenant is None:
+        tenant_claim = "tenant_id"
+    user_claim = _optional_setting("AUTH_USER_CLAIM")
+    role_claim = _optional_setting("AUTH_ROLE_CLAIM")
+    raw_leeway = os.getenv("AUTH_LEEWAY_SECONDS")
+    leeway = DEFAULT_AUTH_LEEWAY_SECONDS
+    if raw_leeway is not None:
+        try:
+            leeway = int(raw_leeway)
+        except ValueError:
+            leeway = -1
+        if not 0 <= leeway <= MAX_AUTH_LEEWAY_SECONDS:
+            raise ValueError(f"AUTH_LEEWAY_SECONDS must be a whole number from 0 to {MAX_AUTH_LEEWAY_SECONDS}.")
+    return JwtSettings(
+        issuer=issuer, audience=audience, jwks_url=jwks_url,
+        public_key_file=None if key_file is None else Path(key_file), algorithms=algorithms,
+        tenant_claim=tenant_claim, static_tenant_id=static_tenant,
+        user_claim=user_claim if user_claim is not None else "sub",
+        role_claim=role_claim if role_claim is not None else "role", leeway_seconds=leeway)

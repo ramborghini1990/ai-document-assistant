@@ -1,4 +1,4 @@
-"""Liveness and readiness. Neither needs a tenant or a reviewer."""
+"""Liveness and readiness. Public: neither needs a token, a tenant or a reviewer."""
 from __future__ import annotations
 
 from typing import Annotated

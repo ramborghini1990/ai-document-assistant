@@ -11,8 +11,23 @@ from api.main import create_app
 from app.services.context import ServiceContext
 from app.storage.factory import build_sqlite_repositories
 from api_support import MODULE, REVIEWER, SCHEMA, TODAY, UploadLoader  # noqa: F401
+from auth_support import AUDIENCE, ISSUER, write_public_key
 from app.services.staging import FilesystemStaging
 from fakes_support import FakeAnswers, FakeEmbedder, FakeExtractor, FakeIndex, ManualJobQueue
+
+
+@pytest.fixture(autouse=True)
+def header_mode(clean_auth_env, monkeypatch) -> None:
+    """Header mode is an explicit opt-in (ADR 0009) and the endpoint tests use it; `jwt_mode` replaces it."""
+    monkeypatch.setenv("AUTH_MODE", "headers")
+
+
+@pytest.fixture
+def jwt_mode(header_mode, monkeypatch, tmp_path) -> None:
+    """Verified bearer tokens, against a public key generated for the test run (`auth_support`)."""
+    for name, value in {"AUTH_MODE": "jwt", "AUTH_ISSUER": ISSUER, "AUTH_AUDIENCE": AUDIENCE,
+                        "AUTH_PUBLIC_KEY_FILE": str(write_public_key(tmp_path))}.items():
+        monkeypatch.setenv(name, value)
 
 
 @pytest.fixture

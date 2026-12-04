@@ -3,15 +3,16 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from api.deps import Ctx
+from api.deps import Ctx, allow
 from api.schemas import RouteRef, RoutingDecisionOut, RoutingPlanIn, RoutingPlanOut
+from app.services.auth import Permission
 from app.services import ingestion
 from app.services import routing as routing_service
 
 router = APIRouter(prefix="/routing", tags=["routing"])
 
 
-@router.post("/plan")
+@router.post("/plan", dependencies=[allow(Permission.READ)])
 def routing_plan(body: RoutingPlanIn, ctx: Ctx) -> RoutingPlanOut:
     """The deterministic route of each live document (rules from `schemas/*.json`). Nothing is stored."""
     ingestion.require_live_documents(ctx, body.document_ids)

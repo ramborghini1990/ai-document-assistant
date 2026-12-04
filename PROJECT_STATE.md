@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 tenant-scoped `pgvector` index for PostgreSQL installs done (ADR 0008); local cut-over and re-indexing items closed (local data is demo data only). Next: authentication / RBAC, and tenant-aware Row-Level Security / concurrency.
+- **Current Milestone:** Phase 2 authentication and role-based access for the API done (ADR 0009). Next: tenant-aware Row-Level Security / concurrency.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1830/1830 offline Pytest tests passing and mypy strict clean (103 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (657 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
+- **Test Suite Status:** 2042/2042 offline Pytest tests passing and mypy strict clean (107 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (657 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-04 — Phase 2: API authentication and role-based access (ADR 0009)
+- Verification: `app/auth/verifier.py` (RS / ES signatures; key from `AUTH_PUBLIC_KEY_FILE` or `AUTH_JWKS_URL`); roles `admin`, `rsga`, `auditor`, `viewer` and claim mapping in `app/domain/auth.py`; `app/services/auth.py`; `AUTH_*` settings in `app/config.py`. New pinned dependencies: `PyJWT[crypto]`, `cryptography`.
+- API: `api/deps.py` takes tenant, user and reviewer from the token; every `/v1` route declares a permission; answers 401 / 403 / 503. Identity headers are accepted only with `AUTH_MODE=headers`, which is refused when `DATABASE_URL` is set.
+- Breaking: the API does not start without `AUTH_*` settings or `AUTH_MODE=headers`; the Docker Compose stack needs token settings in `.env`. `.env.example` is to be updated by hand.
+- Not covered: UI and CLI authentication, PostgreSQL Row-Level Security.
+- Not verified: a real identity provider, a running server in `jwt` mode, a compose stack run, the live PostgreSQL contract leg (not rerun).
+- Suite: 2042 passed (was 1830); mypy strict clean on 107 source files (`python check_health.py`). New tests: `tests/test_domain_auth.py`, `tests/test_auth_verifier.py`, `tests/services/test_service_auth.py`, `tests/api/test_api_auth.py`, `tests/api/test_api_permissions.py`.
 
 ### 2026-12-04 — Phase 2: local cut-over and re-indexing items closed
 - Decision: the rows in the local `assistant.db` (old test documents, `extracted_records`, `document_meta`) are demo and test data from company presentations. They are not migrated to PostgreSQL or re-indexed; a fresh PostgreSQL deployment starts clean.
@@ -231,7 +239,7 @@
 - **Hybrid Retrieval Engine:** Combine BM25 keyword matching with dense vector retrieval (Hybrid Search) for high-precision retrieval of legal articles and EER codes.
 - **Internal Compliance & Regulatory Database:** Dedicated repository storing company authorizations, past audits, and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground-truth for all extractions and calculations.
 - **Access Control & Telemetry:** Role-Based Access Control (RSGA / Technical Director / Auditor), SSO/LDAP integration, Prometheus metrics, and automated daily expiry daemon digests.
-- **Next priorities (set 2026-12-04):** authentication / RBAC; tenant-aware PostgreSQL Row-Level Security and concurrency.
+- **Next priorities (set 2026-12-04):** tenant-aware PostgreSQL Row-Level Security and concurrency (API authentication / RBAC done, ADR 0009; SSO / LDAP in the UI is open).
 
 ### 🔵 PHASE 3: Sovereign — Fully On-Premises GPU Architecture (12 Months)
 - **Zero Document Egress (Data Sovereignty):** 100% offline, on-premises deployment with 0 external tokens escaping the enterprise perimeter.

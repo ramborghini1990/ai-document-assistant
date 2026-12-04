@@ -1,6 +1,6 @@
 # The whole platform on one host (ADR 0006; vectors in PostgreSQL, ADR 0008). Settings and procedures: README.md, "Run with Docker Compose".
 # Required in .env: POSTGRES_PASSWORD, and GEMINI_API_KEY for anything that calls the model.
-# The UI and the API have no authentication: they are published on localhost only.
+# The API needs AUTH_* in .env (bearer tokens, ADR 0009). The UI has no authentication. Both are published on localhost only.
 name: document-platform
 
 x-app: &app

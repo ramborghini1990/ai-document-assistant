@@ -47,7 +47,7 @@ def test_a_second_start_builds_a_new_context(calls, base_ctx):
 
 
 @pytest.mark.offline
-def test_a_bad_pool_setting_stops_startup(monkeypatch):
+def test_a_bad_pool_setting_stops_startup(monkeypatch, jwt_mode):          # PostgreSQL needs jwt mode (ADR 0009)
     monkeypatch.setattr(api.main, "ensure_schema", lambda: None)
     monkeypatch.setenv("DATABASE_URL", URL)
     monkeypatch.setenv("DB_POOL_MAX_SIZE", "tanti")

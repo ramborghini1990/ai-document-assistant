@@ -58,6 +58,18 @@ class AnswerFailed(ServiceError):
     """Retrieval or answer generation failed. No message of the exchange was saved."""
 
 
+class AuthenticationFailed(ServiceError):
+    """No usable bearer token: missing, invalid or expired (ADR 0009)."""
+
+
+class AccessDenied(ServiceError):
+    """The caller may not do this: the token names no usable tenant, identity or role, or the role lacks the permission."""
+
+
+class AuthUnavailable(ServiceError):
+    """Tokens cannot be verified right now (the verification keys are unreachable). Nobody is let in."""
+
+
 class JobsUnavailable(ServiceError):
     """Background jobs cannot be used right now: no queue is configured, or the queue (broker) refused the job.
     Nothing is left running; a job row that was already created is marked failed."""

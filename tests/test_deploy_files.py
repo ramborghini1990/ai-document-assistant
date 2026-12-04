@@ -158,3 +158,17 @@ def test_every_compose_variable_is_documented_in_the_readme(services):
     assert {"POSTGRES_PASSWORD", "BIND_ADDRESS"} <= names
     for name in sorted(names | {"DB_POOL_MIN_SIZE", "DB_POOL_MAX_SIZE", "DB_POOL_TIMEOUT_SECONDS", "GEMINI_API_KEY"}):
         assert f"`{name}`" in readme, f"{name} is not documented in README.md"
+
+
+@pytest.mark.offline
+def test_every_auth_variable_is_documented_in_the_readme():
+    names = set(re.findall(r'"(AUTH_[A-Z_]+)"', _text("app/config.py")))
+    assert {"AUTH_MODE", "AUTH_ISSUER", "AUTH_STATIC_TENANT_ID", "AUTH_LEEWAY_SECONDS"} <= names
+    readme = _text("README.md")
+    for name in sorted(names):
+        assert f"`{name}`" in readme, f"{name} is not documented in README.md"
+
+
+@pytest.mark.offline
+def test_the_token_libraries_are_pinned():
+    assert {"PyJWT[crypto]==2.15.1", "cryptography==50.0.1"} <= set(_lines("requirements.txt"))

@@ -6,8 +6,9 @@ from typing import Dict, Mapping, Optional, Tuple
 
 from fastapi import APIRouter, Response
 
-from api.deps import Ctx
+from api.deps import Ctx, allow
 from api.schemas import ModuleReportIn, PlatformReportIn, ReportFormat
+from app.services.auth import Permission
 from app.services import catalog, ingestion
 from app.services import reports as reports_service
 
@@ -25,7 +26,7 @@ def _file(content: bytes, prefix: str, stamp: str, fmt: ReportFormat) -> Respons
                     headers={"Content-Disposition": f'attachment; filename="{safe}_{stamp}.{fmt}"'})
 
 
-@router.post("/module/{module_id}")
+@router.post("/module/{module_id}", dependencies=[allow(Permission.REPORTS_EXPORT)])
 def module_report(module_id: str, body: ModuleReportIn, ctx: Ctx, format: ReportFormat = "xlsx") -> Response:
     """The official Excel or Word report of one module, built from the stored records of the given documents."""
     catalog.require_module(module_id)
@@ -35,7 +36,7 @@ def module_report(module_id: str, body: ModuleReportIn, ctx: Ctx, format: Report
                  f"{ctx.now():%Y%m%d_%H%M%S}", format)
 
 
-@router.post("/platform")
+@router.post("/platform", dependencies=[allow(Permission.REPORTS_EXPORT)])
 def platform_report(body: PlatformReportIn, ctx: Ctx, format: ReportFormat = "xlsx") -> Response:
     """The 4-sheet platform Excel or the Word audit report. Excel and Word of one request share one snapshot."""
     catalog.require_module(body.preferred_module)

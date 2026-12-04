@@ -8,10 +8,14 @@ transport, validation of the request shape and DTO conversion, nothing else. Lon
   needs something the services do not expose, add a small service function with a test in `tests/services/`.
 - A router is: dependency (`Ctx` / `ActorCtx`), one service call, a DTO. No loop over records, no date arithmetic, no
   calculation, no business rule, no `if` on a domain value. Guard clauses on the request itself are fine.
-- Identity: `X-Tenant-ID` (absent = default tenant, malformed = 400, never a fallback) and `X-Reviewer-ID` (no
-  default). Use `ActorCtx` for any write that needs an audit identity. Every endpoint passes the context to its
-  service, so it works on that tenant's rows (ADR 0007). Both headers are unauthenticated claims; do not add logic that
-  treats them as proof of identity.
+- Identity (ADR 0009): `get_principal` resolves the caller from a verified bearer token (`AUTH_MODE=jwt`, default) or,
+  by explicit opt-in on SQLite, from `X-Tenant-ID` (absent = default tenant, malformed = 400, never a fallback) and
+  `X-Reviewer-ID` (no default). Never read identity anywhere else. Use `ActorCtx` for any write that needs an audit
+  identity. Every endpoint passes the context to its service, so it works on that tenant's rows (ADR 0007).
+- Permissions: every `/v1` route declares `dependencies=[allow(Permission.X)]` (the one exception is alert dispatch:
+  `allow_dispatch`, whose permission follows `dry_run`); the matrix lives in
+  `app/domain/auth.py` and `tests/api/test_api_permissions.py` lists every operation. A new endpoint needs its row. A
+  new permission or role changes the matrix: ask first.
 - Scope: every call on documents takes an explicit non-empty `document_ids` (`ScopedRequest`); call
   `ingestion.require_live_documents` first when "nothing live" must be a 404. Never default to all documents.
 - Errors: raise a service error or `ApiError`; the handlers in `errors.py` build the envelope. A new service error
@@ -28,6 +32,6 @@ transport, validation of the request shape and DTO conversion, nothing else. Lon
   field status literal must equal `FieldStatus` (a test pins it): a new status is an architecture change, ask first.
 - Endpoints are plain `def` (blocking services run in the threadpool; work that takes minutes is a job). No `st.*`, no globals; the process-wide context is
   built lazily in `create_app`.
-- Tests: `tests/api/` with `TestClient`, the fakes of `tests/fakes_support.py`, real SQLite on `isolated_database`.
+- Tests: `tests/api/` (header mode by fixture; `jwt_mode` for tokens) with `TestClient`, the fakes of `tests/fakes_support.py`, real SQLite on `isolated_database`.
   Every new endpoint needs a cross-tenant isolation test and a negative test for each "never
   guess" rule it has.

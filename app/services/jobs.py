@@ -23,9 +23,10 @@ from app.domain.jobs import JobKind, JobStatus
 from app.services import extraction as extraction_service
 from app.services import ingestion
 from app.services.context import ServiceContext
-from app.services.errors import (AmbiguousDocumentNames, AnswerFailed, DeadlineIdConflict, DispatchBlocked,
-                                 DocumentIdConflict, ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments,
-                                 NotFound, ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
+from app.services.errors import (AccessDenied, AmbiguousDocumentNames, AnswerFailed, AuthenticationFailed,
+                                 AuthUnavailable, DeadlineIdConflict, DispatchBlocked, DocumentIdConflict,
+                                 ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments, NotFound,
+                                 ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
 from app.services.ports import JobQueue, UploadStaging
 from app.services.results import ExtractionOutcome, IngestResult, JobView, Route
 from app.storage.protocols import StoredJob
@@ -48,6 +49,9 @@ ERROR_CODES: Tuple[Tuple[Type[BaseException], str], ...] = (
     (DispatchBlocked, "dispatch_blocked"),
     (AnswerFailed, "answer_failed"),
     (JobsUnavailable, "queue_unavailable"),
+    (AuthenticationFailed, "not_authenticated"),
+    (AccessDenied, "access_denied"),
+    (AuthUnavailable, "auth_unavailable"),
 )
 INTERNAL_ERROR = "internal_error"
 INTERNAL_MESSAGE = "Errore interno."

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 APP = Path(__file__).resolve().parent.parent / "app"
-LOWER_LAYERS = ("domain", "storage", "extraction", "alerts", "reporting", "rag")
+LOWER_LAYERS = ("domain", "auth", "storage", "extraction", "alerts", "reporting", "rag")
 #: Entry points that live in a lower package and therefore go through the services (ADR 0004).
 ENTRY_POINTS = {"alerts/run.py"}
 

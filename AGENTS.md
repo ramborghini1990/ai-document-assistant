@@ -45,7 +45,7 @@ This document defines the non-negotiable architectural invariants, development w
 - Document removal must evict records and deactivate deadlines (`deactivate_deadlines_for_document`, `deactivate_missing_deadlines`).
 
 ### 🔴 Principle 6: Test-Driven Stability & Zero Regressions
-- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 1830/1830 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
+- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 2042/2042 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
 - Any new architectural feature or bug fix must be accompanied by offline unit/integration tests in `tests/`.
 
 ---
@@ -57,10 +57,11 @@ ai-document-assistant/
 ├── AGENTS.md                   # This file (AI engineering constitution)
 ├── PROJECT_STATE.md            # Living memory of milestones, architecture & next steps
 ├── schemas/                    # Declarative JSON schemas (fields, computed, alerts, routing)
-├── api/                        # FastAPI adapter over app/services (routers, DTOs, deps; ADR 0002)
+├── api/                        # FastAPI adapter over app/services (routers, DTOs, deps; ADR 0002, 0009)
 ├── app/
 │   ├── ai/                     # Gemini client, retry logic & prompt templates
 │   ├── alerts/                 # Deadlines extraction, scanner, dispatcher, store & sync
+│   ├── auth/                   # Bearer token verification (static key or JWKS; ADR 0009)
 │   ├── database/               # SQLite initialization, tenant profiles & RAG history
 │   ├── domain/                 # Typed frozen models mirroring the dict shapes (stdlib only)
 │   ├── extraction/             # Registry, calculators, normalizer, extractor, pipeline.py

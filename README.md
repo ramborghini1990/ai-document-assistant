@@ -98,7 +98,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1830/1830 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2042/2042 passing) |
 
 ---
 
@@ -108,7 +108,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 ai-document-assistant/
 ├── .streamlit/
 │   └── config.toml             # Custom dark glassmorphism theme settings
-├── api/                        # FastAPI adapter over app/services (/v1 REST, tenant headers, DTOs)
+├── api/                        # FastAPI adapter over app/services (/v1 REST, authentication, DTOs)
 ├── worker/                     # Celery transport for background jobs
 ├── Dockerfile                  # One image for the UI, the API and the worker
 ├── docker-compose.yml          # The five-service stack (ADR 0006, 0008)
@@ -123,6 +123,8 @@ ai-document-assistant/
 │   │   ├── run.py              # CLI entrypoint for daily scheduled scanning
 │   │   ├── scanner.py          # Pure-logic threshold classification & overdue detection
 │   │   └── store.py            # Legacy SQLite deadline functions
+│   ├── auth/
+│   │   └── verifier.py         # Bearer token verification: static public key or JWKS (ADR 0009)
 │   ├── database/
 │   │   └── database.py         # Legacy SQLite base tables (users, documents)
 │   ├── extraction/
@@ -244,13 +246,56 @@ python -m app.alerts.run --today 2026-10-15
 ```
 
 ### 3. Run the REST API (Phase 2)
+Choose how callers are identified first: **the API does not start without it** (see "API authentication" below). On a
+single machine with SQLite, the explicit opt-in is:
 ```bash
+# in .env: AUTH_MODE=headers
 python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
-Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, liveness at `/health`. Send
-`X-Tenant-ID` (optional, defaults to `DEFAULT_TENANT_ID`) and `X-Reviewer-ID` (required for writes) headers. They are
-**unauthenticated claims**: bind to localhost or run behind a trusted gateway (see `docs/adr/0002-api-adapter.md`).
+Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, liveness at `/health`.
 `API_MAX_UPLOAD_BYTES` caps an upload (default 25 MiB).
+
+#### API authentication and roles
+Details and known limits: `docs/adr/0009-authentication-rbac.md`.
+
+**`AUTH_MODE=jwt`** (the default, also when unset): every `/v1` call needs `Authorization: Bearer <access token>` from
+your identity provider. The API verifies the token and takes tenant, identity and roles from its claims; sending
+`X-Tenant-ID` or `X-Reviewer-ID` is refused. It issues no tokens and has no login page.
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `AUTH_MODE` | `jwt` | `jwt` or `headers` |
+| `AUTH_ISSUER` | none, **required** | Exact `iss` of the tokens |
+| `AUTH_AUDIENCE` | none, **required** | The `aud` value that names this API |
+| `AUTH_JWKS_URL` | none | The provider's key set (`https://`; `http://` for localhost only). Set this **or** the next one |
+| `AUTH_PUBLIC_KEY_FILE` | none | A PEM public key file, for installs that cannot reach the provider |
+| `AUTH_ALGORITHMS` | `RS256` | Comma-separated, from `RS256`, `RS384`, `RS512`, `ES256`, `ES384` |
+| `AUTH_TENANT_CLAIM` | `tenant_id` | Claim that names the tenant. A token without it is refused |
+| `AUTH_STATIC_TENANT_ID` | none | Single company whose provider issues no tenant claim: every caller belongs to this tenant. Not together with `AUTH_TENANT_CLAIM` |
+| `AUTH_USER_CLAIM` | `sub` | Claim that identifies the caller: user and audit reviewer. It must be unique and never reassigned |
+| `AUTH_ROLE_CLAIM` | `role` | A role or a list of roles; a dotted path such as `realm_access.roles` works |
+| `AUTH_LEEWAY_SECONDS` | `30` | Tolerated clock difference (0-300) |
+
+A variable that is set but blank is an error: remove the line instead. Tenant ids are 1-64 characters from
+`A-Z a-z 0-9 . _ -`. Rows stored earlier are visible only to tokens of the tenant they were stored under (without a
+tenant header that is `DEFAULT_TENANT_ID`, `default` unless changed).
+
+**Roles** (`admin`, `rsga`, `auditor`, `viewer`; exact spelling). A token needs at least one; several add up.
+
+| May | admin | rsga | auditor | viewer |
+| :--- | :-: | :-: | :-: | :-: |
+| Read catalog, documents, deadlines, dashboard, jobs, profile, routing plan, review grid; export reports | yes | yes | yes | yes |
+| Read the audit trail, use document chat, read alert channels / recipients / readiness, dry-run a dispatch | yes | yes | yes | no |
+| Upload and delete documents, run extraction and deadline sync, save reviews, manage recipients, send alerts | yes | yes | no | no |
+| Change the company profile, clear the deadline registry | yes | no | no | no |
+
+Answers: `401` no valid token, `403` the token or role does not allow it, `503` the verification keys are unreachable.
+`/health`, `/health/ready`, `/docs` and `/openapi.json` need no token.
+
+**`AUTH_MODE=headers`** (tests and single-machine SQLite installs; refused when `DATABASE_URL` is set): nothing is
+verified. `X-Tenant-ID` (optional, defaults to `DEFAULT_TENANT_ID`) and `X-Reviewer-ID` (required for writes) are
+taken as sent and the caller has every permission. Bind to localhost, or run behind a gateway that authenticates
+callers and sets both headers.
 
 #### Optional: PostgreSQL backend
 Set `DATABASE_URL=postgresql://user:password@host:5432/database` (PostgreSQL 14+) for the app, the API and the
@@ -294,14 +339,27 @@ Five services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, 
 `pgvector`: data and vectors) and `redis` (7).
 
 ```bash
-# in .env: set POSTGRES_PASSWORD, and GEMINI_API_KEY for upload, extraction and chat
+# in .env: set POSTGRES_PASSWORD, the AUTH_* settings of the API, and GEMINI_API_KEY for upload, extraction and chat
 docker compose up -d --build
 docker compose ps          # wait until every service is "healthy"
 ```
 
 The UI is at `http://127.0.0.1:8501`, the API at `http://127.0.0.1:8000/v1` (docs at `/docs`).
-**Neither has authentication.** They are published on localhost only; do not expose them without an authenticating
-gateway and TLS. PostgreSQL and Redis are reachable only inside the compose network.
+**The API verifies bearer tokens; the UI has no authentication** and neither has TLS. Both are published on localhost
+only; do not expose them without TLS, and the UI not without an authenticating gateway. PostgreSQL and Redis are
+reachable only inside the compose network.
+
+The stack uses PostgreSQL, so `AUTH_MODE=headers` is refused: set `AUTH_ISSUER`, `AUTH_AUDIENCE` and a key source in
+`.env` (table under "API authentication and roles"). Without them the `api` service does not become healthy and `ui`
+and `worker` do not start. For a key file, mount it with a `docker-compose.override.yml` next to the compose file and
+set `AUTH_PUBLIC_KEY_FILE=/etc/platform/auth_public.pem`:
+
+```yaml
+services:
+  api:
+    volumes:
+      - ./auth_public.pem:/etc/platform/auth_public.pem:ro
+```
 
 Set in `.env` (compose reads it, and passes every other application setting in it to `ui`, `api` and `worker`):
 
@@ -309,6 +367,7 @@ Set in `.env` (compose reads it, and passes every other application setting in i
 | :--- | :--- | :--- |
 | `POSTGRES_PASSWORD` | none, **required** | Database password. Set it before the first start: changing it later does not change an existing database |
 | `GEMINI_API_KEY` | none | Needed for every model call |
+| `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AUTH_PUBLIC_KEY_FILE` | none, **required** | How the API verifies tokens; the other `AUTH_*` settings are optional |
 | `POSTGRES_USER` / `POSTGRES_DB` | `app` / `app` | Database user and name (letters, digits, `_`) |
 | `BIND_ADDRESS` | `127.0.0.1` | Host address the UI and API ports are published on |
 | `UI_PORT` / `API_PORT` | `8501` / `8000` | Published host ports |
@@ -429,10 +488,10 @@ tests/test_ui_theme.py::test_page_header_shows_official_slogan_and_escapes_tenan
 ### Current Architecture Limitations (MVP Scope)
 * **Single Shared Chroma Collection (SQLite installs):** Vector chunks reside in one persistent Chroma collection filtered at query time by the session's document ids, without a tenant. PostgreSQL installs keep tenant-scoped vectors (`pgvector`).
 * **No re-indexing yet:** documents without vectors in `pgvector` must be uploaded again.
-* **No Authentication:** Tenant and reviewer are unauthenticated claims; the UI runs under the default tenant.
+* **No UI authentication:** The API verifies bearer tokens and roles; the Streamlit UI and the command line tools do not, and the UI runs under the default tenant. Header mode (`AUTH_MODE=headers`) verifies nothing.
 * **Embedding Batch Size:** Large documents (>100 pages) require external chunk batching during embedding to avoid single-call payload limits.
 
 ### Planned V2 Enhancements
 * **FastAPI Backend Migration:** Decouple Streamlit to consume an asynchronous FastAPI REST/WebSocket backend.
-* **Multi-User Role-Based Access (RBAC):** Integrate OAuth2/JWT authentication with dedicated schema permissions.
+* **UI Sign-In & Row-Level Security:** Bring the API's token authentication to the UI and add tenant-aware PostgreSQL Row-Level Security.
 * **Chunk Batching & Context Pagination:** Implement adaptive sub-batching during embedding and multi-page chunk merging for documents exceeding 300 pages.

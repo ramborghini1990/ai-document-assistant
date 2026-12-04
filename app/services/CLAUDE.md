@@ -6,8 +6,8 @@ functions, and nothing above this layer touches a repository, the vector index o
 - Every function takes a `ServiceContext` first (`context.py`) and plain values after it. Never a Streamlit object,
   never `st.session_state`, never a global. Results are frozen dataclasses (`results.py`) or domain models.
 - Failures are typed exceptions from `errors.py` (or the storage errors). Never `st.*`, never a sentinel string.
-- Imports: stdlib, `app.domain`, `app.storage`, `app.extraction`, `app.alerts`, `app.reporting`, `app.rag` (pure
-  helpers only) and `app.services`. Never `streamlit`, `fastapi`, `app.ui`, or a model SDK. `adapters.py` (and the
+- Imports: stdlib, `app.domain`, `app.auth`, `app.storage`, `app.extraction`, `app.alerts`, `app.reporting`, `app.rag`
+  (pure helpers only) and `app.services`. Never `streamlit`, `fastapi`, `app.ui`, or a model SDK. `adapters.py` (and the
   composition root `bootstrap.py`) are the only modules that reach the legacy model / vector / SQLite helpers; a test
   enforces this.
 - Scope is always explicit: a service gets the `document_ids` of the workspace and never lists "everything".
@@ -29,4 +29,6 @@ functions, and nothing above this layer touches a repository, the vector index o
   compare-and-set, runs the existing service unchanged in the tenant and as the requester stored in the row, and records
   the outcome: known service errors keep their code, anything else is `internal_error` with a generic message. No automatic
   retry (ingestion is not idempotent). Queues (`job_queues.py`) and `staging.py` are stdlib only; Celery lives in `worker/`.
+- Authentication (ADR 0009, `auth.py`): builds the authenticator from `AUTH_*` and checks permissions. Services do not
+  check roles themselves; the API does, per route.
 - Tests live in `tests/services/` and use fakes plus the `isolated_database` fixture.

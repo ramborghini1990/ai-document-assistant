@@ -5,15 +5,16 @@ from typing import List, Optional
 
 from fastapi import APIRouter
 
-from api.deps import ActorCtx, Ctx
+from api.deps import ActorCtx, Ctx, allow
 from api.schemas import AuditEventOut, ReviewGridIn, ReviewGridOut, ReviewOutcomeOut, ReviewSaveIn
+from app.services.auth import Permission
 from app.services import ingestion
 from app.services import review as review_service
 
 router = APIRouter(tags=["review"])
 
 
-@router.post("/review/grid")
+@router.post("/review/grid", dependencies=[allow(Permission.READ)])
 def review_grid(body: ReviewGridIn, ctx: Ctx) -> ReviewGridOut:
     """The current records of one schema as editable rows (the stored extraction plus any saved review) and the
     `version` they were read at."""
@@ -24,9 +25,9 @@ def review_grid(body: ReviewGridIn, ctx: Ctx) -> ReviewGridOut:
     return ReviewGridOut(version=version, columns=columns, rows=rows)
 
 
-@router.put("/review")
+@router.put("/review", dependencies=[allow(Permission.REVIEW_WRITE)])
 def save_review(body: ReviewSaveIn, ctx: ActorCtx) -> ReviewOutcomeOut:
-    """Persist the edited rows. Every changed field gets an audit event (reviewer from `X-Reviewer-ID`, required)
+    """Persist the edited rows. Every changed field gets an audit event (the caller's identity as reviewer, required)
     before the result is written; an unchanged grid writes nothing. 409 `stale_grid` when `version` is no longer the
     current one (reload the grid and redo the edits)."""
     ingestion.require_live_documents(ctx, body.document_ids)
@@ -35,7 +36,7 @@ def save_review(body: ReviewSaveIn, ctx: ActorCtx) -> ReviewOutcomeOut:
         expected_version=body.version))
 
 
-@router.get("/documents/{document_id}/audit-events", tags=["review"])
+@router.get("/documents/{document_id}/audit-events", tags=["review"], dependencies=[allow(Permission.AUDIT_READ)])
 def audit_events(document_id: str, ctx: Ctx, schema_name: Optional[str] = None,
                  record_key: Optional[str] = None) -> List[AuditEventOut]:
     """Oldest first. Also available after the document was removed; 404 for an id unknown to the tenant."""

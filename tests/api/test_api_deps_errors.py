@@ -82,6 +82,9 @@ def test_default_tenant_env_override_is_respected(client, monkeypatch):
 
 # ----------------------------------------------------------------------------- error mapping
 EXPECTED = {
+    service_errors.AuthenticationFailed: (401, "not_authenticated"),
+    service_errors.AccessDenied: (403, "access_denied"),
+    service_errors.AuthUnavailable: (503, "auth_unavailable"),
     service_errors.NotFound: (404, "not_found"),
     service_errors.NoDocuments: (404, "no_documents"),
     service_errors.UnreadableDocument: (422, "unreadable_document"),

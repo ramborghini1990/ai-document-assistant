@@ -1,24 +1,27 @@
-"""Dependency injection: the per-request `ServiceContext` and the identity headers.
+"""Dependency injection: who is calling (ADR 0009) and the per-request `ServiceContext`.
 
-- `X-Tenant-ID`: absent means the configured default tenant (the context carries `tenant_id=None`, ADR-012). A blank or
-  malformed value is a 400 and never falls back to the default.
-- `X-Reviewer-ID`: the audit identity. It has no default and no fallback: a write that needs it answers 400 without
-  reaching a service. Both headers are unauthenticated claims (ADR 0002): run behind a trusted gateway or localhost.
+- `AUTH_MODE=jwt` (default): `Authorization: Bearer <token>` is verified; tenant, user, reviewer and roles come from its
+  claims. `X-Tenant-ID` / `X-Reviewer-ID` are refused (400), so no caller believes a header chose the tenant.
+- `AUTH_MODE=headers` (explicit opt-in, SQLite only): the two headers are unauthenticated claims (ADR 0002) and the
+  caller is an admin. `X-Tenant-ID` absent means the configured default tenant (`tenant_id=None`, ADR-012); a blank or
+  malformed value is a 400 and never falls back. `X-Reviewer-ID` has no default: a write that needs it answers 400.
+
+`allow(permission)` on a route refuses a caller whose role lacks it (403) before anything else runs.
 """
 from __future__ import annotations
 
 import dataclasses
-import re
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import Depends, Header, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from api.errors import ApiError
-from app.services import identity
+from app.services import auth, identity
+from app.services.auth import REVIEWER_PATTERN, TENANT_PATTERN, Permission, Principal
 from app.services.context import ServiceContext
 
-TENANT_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
-REVIEWER_PATTERN = re.compile(r"[A-Za-z0-9._@:-]{1,128}")
+bearer_scheme = HTTPBearer(auto_error=False, description="Access token of the identity provider (AUTH_MODE=jwt).")
 
 
 def get_base_context(request: Request) -> ServiceContext:
@@ -27,35 +30,61 @@ def get_base_context(request: Request) -> ServiceContext:
     return base
 
 
-def get_tenant_id(x_tenant_id: Annotated[Optional[str], Header()] = None) -> Optional[str]:
-    if x_tenant_id is None:
-        return None
-    if not TENANT_PATTERN.fullmatch(x_tenant_id):
+def _header_tenant(value: Optional[str]) -> Optional[str]:
+    if value is not None and not TENANT_PATTERN.fullmatch(value):
         raise ApiError(400, "invalid_tenant_id",
                        "X-Tenant-ID must be 1-64 characters from A-Z a-z 0-9 . _ - (omit it for the default tenant).")
-    return x_tenant_id
+    return value
 
 
-def get_reviewer_id(x_reviewer_id: Annotated[Optional[str], Header()] = None) -> Optional[str]:
-    if x_reviewer_id is None:
-        return None
-    if not REVIEWER_PATTERN.fullmatch(x_reviewer_id):
+def _header_reviewer(value: Optional[str]) -> Optional[str]:
+    if value is not None and not REVIEWER_PATTERN.fullmatch(value):
         raise ApiError(400, "invalid_reviewer_id", "X-Reviewer-ID is blank or has characters that are not allowed.")
-    return x_reviewer_id
+    return value
 
 
-def get_context(base: Annotated[ServiceContext, Depends(get_base_context)],
-                tenant_id: Annotated[Optional[str], Depends(get_tenant_id)],
-                reviewer_id: Annotated[Optional[str], Depends(get_reviewer_id)]) -> ServiceContext:
-    """Tenant from the header; the reviewer, when sent, is also the user. Without it both stay blank and a service
-    that needs a reviewer refuses on its own."""
-    who = reviewer_id or ""
-    return dataclasses.replace(base, tenant_id=tenant_id, user_id=who, reviewer_id=who)
+def get_principal(request: Request,
+                  credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer_scheme)],
+                  x_tenant_id: Annotated[Optional[str], Header()] = None,
+                  x_reviewer_id: Annotated[Optional[str], Header()] = None) -> Principal:
+    """The caller of this request (resolved once per request)."""
+    authenticator: auth.Authenticator = request.app.state.authenticator()
+    if isinstance(authenticator, auth.HeaderAuthenticator):
+        return authenticator.principal(_header_tenant(x_tenant_id), _header_reviewer(x_reviewer_id))
+    principal = authenticator.principal(None if credentials is None else credentials.credentials)
+    if x_tenant_id is not None or x_reviewer_id is not None:
+        raise ApiError(400, "identity_header_not_allowed",
+                       "X-Tenant-ID and X-Reviewer-ID are not accepted: the access token names the tenant and caller.")
+    return principal
+
+
+Caller = Annotated[Principal, Depends(get_principal)]
+
+
+def allow(permission: Permission) -> Any:
+    """A route dependency: 403 unless the caller's role has `permission`."""
+
+    def check(principal: Caller) -> None:
+        auth.require_permission(principal, permission)
+
+    return Depends(check)
+
+
+def allow_dispatch(principal: Caller, dry_run: bool = True) -> None:
+    """A dry run only reads; a real send needs its own permission."""
+    auth.require_permission(principal, Permission.ALERTS_READ if dry_run else Permission.ALERTS_SEND)
+
+
+def get_context(base: Annotated[ServiceContext, Depends(get_base_context)], principal: Caller) -> ServiceContext:
+    """The base context for this caller. A blank reviewer (header mode only) stays blank and a service that needs one
+    refuses on its own."""
+    return dataclasses.replace(base, tenant_id=principal.tenant_id, user_id=principal.user_id,
+                               reviewer_id=principal.reviewer_id)
 
 
 def get_actor_context(ctx: Annotated[ServiceContext, Depends(get_context)]) -> ServiceContext:
-    """For endpoints that write on someone's behalf (upload, review save, chat): `X-Reviewer-ID` is required (400),
-    and the id is registered as a user so it can own documents and conversations."""
+    """For endpoints that write on someone's behalf (upload, review save, chat): a reviewer is required (400, only
+    possible in header mode), and the id is registered as a user so it can own documents and conversations."""
     if not ctx.reviewer_id:
         raise ApiError(400, "missing_reviewer", "X-Reviewer-ID is required for this request.")
     identity.ensure_user(ctx, ctx.user_id)

@@ -7,10 +7,12 @@ from app.config import (
     RAG_CHUNK_OVERLAP,
     RAG_TOP_K,
     ALERT_MAX_OVERDUE_DAYS,
+    get_auth_mode,
     get_database_url,
     get_db_path,
     get_db_pool_sizes,
     get_db_pool_timeout_seconds,
+    get_jwt_settings,
 )
 from app.rag.chunker import split_text_into_chunks
 
@@ -124,3 +126,72 @@ def test_a_pool_max_or_timeout_of_zero_raises(pool_env, name):
     pool_env.setenv(name, "0")
     with pytest.raises(ValueError, match=name):
         get_db_pool_sizes() if name.endswith("SIZE") else get_db_pool_timeout_seconds()
+
+
+# ----------------------------------------------------------------------------- authentication settings (ADR 0009)
+AUTH_BASE = {"AUTH_ISSUER": "https://idp.example.test", "AUTH_AUDIENCE": "platform",
+             "AUTH_JWKS_URL": "https://idp.example.test/certs"}
+
+
+def _auth_env(monkeypatch, **settings):
+    for name, value in {**AUTH_BASE, **settings}.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+@pytest.mark.offline
+def test_auth_mode_defaults_to_jwt(monkeypatch):
+    monkeypatch.delenv("AUTH_MODE", raising=False)
+    assert get_auth_mode() == "jwt"
+    monkeypatch.setenv("AUTH_MODE", "headers")
+    assert get_auth_mode() == "headers"
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("value", ["", "  ", "none", "off", "disabled", "JWT", "headers "])
+def test_unknown_auth_mode_is_an_error(monkeypatch, value):
+    monkeypatch.setenv("AUTH_MODE", value)
+    with pytest.raises(ValueError, match="AUTH_MODE"):
+        get_auth_mode()
+
+
+@pytest.mark.offline
+def test_jwt_settings_defaults(monkeypatch):
+    _auth_env(monkeypatch)
+    found = get_jwt_settings()
+    assert (found.issuer, found.audience, found.jwks_url) == tuple(AUTH_BASE.values())
+    assert found.public_key_file is None and found.algorithms == ("RS256",) and found.leeway_seconds == 30
+    assert (found.tenant_claim, found.static_tenant_id, found.user_claim, found.role_claim) \
+        == ("tenant_id", None, "sub", "role")
+
+
+@pytest.mark.offline
+def test_jwt_settings_overrides(monkeypatch, tmp_path):
+    _auth_env(monkeypatch, AUTH_JWKS_URL=None, AUTH_PUBLIC_KEY_FILE=str(tmp_path / "k.pem"),
+              AUTH_ALGORITHMS="RS256, ES256", AUTH_STATIC_TENANT_ID="casa", AUTH_USER_CLAIM="email",
+              AUTH_ROLE_CLAIM="realm_access.roles", AUTH_LEEWAY_SECONDS="0")
+    found = get_jwt_settings()
+    assert found.public_key_file == tmp_path / "k.pem" and found.jwks_url is None
+    assert found.algorithms == ("RS256", "ES256") and found.leeway_seconds == 0
+    assert (found.tenant_claim, found.static_tenant_id) == (None, "casa")
+    assert (found.user_claim, found.role_claim) == ("email", "realm_access.roles")
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("changes,named", [
+    ({"AUTH_ISSUER": None}, "AUTH_ISSUER"), ({"AUTH_AUDIENCE": None}, "AUTH_AUDIENCE"),
+    ({"AUTH_ISSUER": " "}, "AUTH_ISSUER"), ({"AUTH_JWKS_URL": None}, "AUTH_JWKS_URL"),
+    ({"AUTH_PUBLIC_KEY_FILE": "k.pem"}, "AUTH_PUBLIC_KEY_FILE"), ({"AUTH_PUBLIC_KEY_FILE": ""}, "AUTH_PUBLIC_KEY_FILE"),
+    ({"AUTH_ALGORITHMS": ""}, "AUTH_ALGORITHMS"), ({"AUTH_ALGORITHMS": "RS256,"}, "AUTH_ALGORITHMS"),
+    ({"AUTH_TENANT_CLAIM": ""}, "AUTH_TENANT_CLAIM"), ({"AUTH_STATIC_TENANT_ID": ""}, "AUTH_STATIC_TENANT_ID"),
+    ({"AUTH_STATIC_TENANT_ID": "casa", "AUTH_TENANT_CLAIM": "tid"}, "AUTH_STATIC_TENANT_ID"),
+    ({"AUTH_USER_CLAIM": " "}, "AUTH_USER_CLAIM"), ({"AUTH_ROLE_CLAIM": ""}, "AUTH_ROLE_CLAIM"),
+    ({"AUTH_LEEWAY_SECONDS": "-1"}, "AUTH_LEEWAY_SECONDS"), ({"AUTH_LEEWAY_SECONDS": "3600"}, "AUTH_LEEWAY_SECONDS"),
+    ({"AUTH_LEEWAY_SECONDS": "dieci"}, "AUTH_LEEWAY_SECONDS"),
+])
+def test_blank_or_inconsistent_auth_setting_is_an_error_never_a_fallback(monkeypatch, changes, named):
+    _auth_env(monkeypatch, **changes)
+    with pytest.raises(ValueError, match=named):
+        get_jwt_settings()
