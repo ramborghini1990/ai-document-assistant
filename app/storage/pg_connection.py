@@ -6,6 +6,9 @@ pool and returns to it, and a pool that cannot serve raises (it never falls back
 `raw_connection()` is always direct. The URL is read on every call through `app.config.get_database_url()`. This is the
 only module that imports the driver and the pool library, and it does so inside functions, so a SQLite install never
 loads them.
+
+Row-level security (ADR 0010): repositories work inside `tenant_session()`, which first tells the server the tenant of
+the transaction. The settings are transaction-local, so a pooled connection carries none to its next borrower.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from app.config import get_database_url, get_db_pool_sizes, get_db_pool_timeout_seconds
 from app.storage.errors import StorageError
+from app.storage.validation import require_text
 
 if TYPE_CHECKING:
     import psycopg
@@ -30,6 +34,10 @@ logger = logging.getLogger(__name__)
 CONNECT_TIMEOUT_SECONDS = 10
 POOL_NAME = "app"
 POOL_LOGGER_NAME = "psycopg.pool"
+
+#: The settings the row-level security policies read (`pg_schema.py`).
+TENANT_SETTING = "app.tenant_id"
+COUNT_SETTING = "app.count_all_tenants"
 
 
 class PgCursor(Protocol):
@@ -244,3 +252,32 @@ def connection() -> Iterator[PgSession]:
     scope = raw_connection() if state is None else _pooled_connection(state)
     with scope as conn:
         yield _Session(conn)
+
+
+# ----------------------------------------------------------------------------- row-level security (ADR 0010)
+def _set_local(db: PgSession, name: str, value: str) -> None:
+    # `SET LOCAL` takes no bound parameter; `set_config(..., true)` is the same setting, until the transaction ends
+    db.execute("SELECT set_config(%s, %s, true)", (name, value))
+
+
+def bind_tenant(db: PgSession, tenant: str) -> None:
+    """From here to the end of the transaction, or to the next call, the rows are those of `tenant`: the policies hide
+    and protect all others. The tenant is already resolved by the caller; a blank one raises."""
+    require_text("bind_tenant", "tenant", tenant)
+    _set_local(db, TENANT_SETTING, tenant)
+
+
+@contextmanager
+def tenant_session(connect: Connect, tenant: str) -> Iterator[PgSession]:
+    """One unit of work of `connect()` bound to `tenant` (`bind_tenant`). A blank tenant raises before anything is
+    opened."""
+    require_text("tenant_session", "tenant", tenant)
+    with connect() as db:
+        bind_tenant(db, tenant)
+        yield db
+
+
+def allow_cross_tenant_count(db: PgSession) -> None:
+    """For the rest of this transaction the active deadlines of every tenant can be read, never written. Only for
+    `count_active_other_tenants`, which returns a number."""
+    _set_local(db, COUNT_SETTING, "on")

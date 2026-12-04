@@ -88,7 +88,7 @@ def test_recipients_and_sent_alerts_are_unique_per_tenant():
 def test_every_statement_can_run_again():
     guards = ("CREATE EXTENSION IF NOT EXISTS", "CREATE TABLE IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS", "CREATE UNIQUE INDEX IF NOT EXISTS",
               "CREATE OR REPLACE FUNCTION",
-              "CREATE OR REPLACE TRIGGER")
+              "CREATE OR REPLACE TRIGGER", "DO $$\nBEGIN\n  IF NOT ")
     for statement in pg_schema.STATEMENTS:
         assert statement.lstrip().startswith(guards), statement[:60]
 
@@ -97,9 +97,14 @@ def test_every_statement_can_run_again():
 def test_the_schema_is_created_under_an_advisory_lock_in_one_transaction():
     ran, opened = [], []
 
+    class Restricted:
+        def fetchone(self):
+            return {"rolsuper": False, "rolbypassrls": False}
+
     class Session:
         def execute(self, query, params=()):
             ran.append(query)
+            return Restricted()
 
     @contextmanager
     def connect():
@@ -107,4 +112,5 @@ def test_the_schema_is_created_under_an_advisory_lock_in_one_transaction():
         yield Session()
 
     pg_schema.ensure_postgres_tables(connect)
-    assert opened == [1] and "pg_advisory_xact_lock" in ran[0] and ran[1:] == list(pg_schema.STATEMENTS)
+    assert opened == [1] and "pg_roles" in ran[0] and "pg_advisory_xact_lock" in ran[1]
+    assert ran[2:] == list(pg_schema.STATEMENTS)

@@ -12,9 +12,11 @@ from pathlib import Path
 import pytest
 
 from app.domain.jobs import JobStatus
+from app.domain.models import ExtractionResult, FieldStatus, FieldValue
 from app.storage import pg_connection, protocols
 from app.storage.errors import DeadlineIdConflict, DocumentIdConflict, NotFound, StorageError
 from app.storage.factory import build_postgres_repositories, build_repositories, build_sqlite_repositories
+from app.storage.protocols import ReviewEdit
 
 ROOT = Path(__file__).resolve().parent.parent
 PG_FILES = sorted((ROOT / "app" / "storage").glob("pg_*.py"))
@@ -103,12 +105,20 @@ class Cursor:
         return []
 
 
+#: The statement that binds a transaction to its tenant (ADR 0010). The doubles record it apart from the SQL under test.
+BIND = "SELECT set_config(%s, %s, true)"
+
+
 class Session:
     def __init__(self, *cursors):
         self.statements = []
+        self.settings = []
         self._cursors = list(cursors)
 
     def execute(self, query, params=()):
+        if query == BIND:
+            self.settings.append(tuple(params))
+            return Cursor()
         self.statements.append((query, tuple(params)))
         return self._cursors.pop(0) if self._cursors else Cursor()
 
@@ -214,6 +224,93 @@ def test_a_skipped_sent_entry_is_refused_in_one_statement():
 @pytest.mark.offline
 def test_an_empty_deactivation_scope_issues_no_statement():
     assert build_postgres_repositories(connect=_never).deadlines.deactivate_missing(["k"], []) == 0
+
+
+# ----------------------------------------------------------------------------- the tenant of the transaction (ADR 0010)
+class _Reached(Exception):
+    """Raised by the recorder at the first statement after the binding: nothing needs a result."""
+
+
+class FirstStatements:
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, query, params=()):
+        self.statements.append((query, tuple(params)))
+        if len(self.statements) == 2:
+            raise _Reached
+        return Cursor()
+
+    def executemany(self, query, rows):
+        self.execute(query, rows)
+
+
+def _edit():
+    old = FieldValue("1", "1", FieldStatus.EXTRACTED)
+    return ReviewEdit(schema_name="s", field_name="f", old_value=old,
+                      new_value=FieldValue("2", "2", FieldStatus.EDITED))
+
+
+SENT = ("dl", "2027-01-31", 30, "email", "a@b.it")
+BOUND_CALLS = {
+    "users.create": lambda r: r.users.create(tenant_id="t"),
+    "users.ensure": lambda r: r.users.ensure("u", tenant_id="t"),
+    "documents.add": lambda r: r.documents.add("u", "x.pdf", tenant_id="t"),
+    "documents.get": lambda r: r.documents.get("d", tenant_id="t"),
+    "documents.list_documents": lambda r: r.documents.list_documents(tenant_id="t"),
+    "documents.mark_removed": lambda r: r.documents.mark_removed("d", tenant_id="t"),
+    "documents.save_pages": lambda r: r.documents.save_pages("d", [{"page_number": 1, "text": "x"}], tenant_id="t"),
+    "documents.get_pages": lambda r: r.documents.get_pages("d", tenant_id="t"),
+    "extractions.save_result": lambda r: r.extractions.save_result("d", ExtractionResult("s", "m"), tenant_id="t"),
+    "extractions.load_result": lambda r: r.extractions.load_result("d", "s", tenant_id="t"),
+    "extractions.list_schemas": lambda r: r.extractions.list_schemas("d", tenant_id="t"),
+    "extractions.delete_for_document": lambda r: r.extractions.delete_for_document("d", tenant_id="t"),
+    "reviews.record_edits": lambda r: r.reviews.record_edits("d", [_edit()], reviewer_id="rev", tenant_id="t"),
+    "reviews.list_events": lambda r: r.reviews.list_events("d", tenant_id="t"),
+    "deadlines.upsert": lambda r: r.deadlines.upsert("i", "m", "s", "f", "d", "2027-01-31", [1], tenant_id="t"),
+    "deadlines.list_active": lambda r: r.deadlines.list_active(tenant_id="t"),
+    "deadlines.deactivate_for_document": lambda r: r.deadlines.deactivate_for_document("d", tenant_id="t"),
+    "deadlines.deactivate_missing": lambda r: r.deadlines.deactivate_missing([], ["d"], tenant_id="t"),
+    "deadlines.deactivate_all": lambda r: r.deadlines.deactivate_all(tenant_id="t"),
+    "deadlines.count_active_other_tenants": lambda r: r.deadlines.count_active_other_tenants(tenant_id="t"),
+    "jobs.create": lambda r: r.jobs.create("k", "rev", {}, tenant_id="t"),
+    "jobs.get": lambda r: r.jobs.get("j", tenant_id="t"),
+    "jobs.list_jobs": lambda r: r.jobs.list_jobs(tenant_id="t"),
+    "jobs.claim_running": lambda r: r.jobs.claim_running("j", tenant_id="t"),
+    "jobs.update_progress": lambda r: r.jobs.update_progress("j", 1, 2, tenant_id="t"),
+    "jobs.mark_succeeded": lambda r: r.jobs.mark_succeeded("j", {}, tenant_id="t"),
+    "jobs.mark_failed": lambda r: r.jobs.mark_failed("j", "c", "m", tenant_id="t"),
+    "jobs.fail_if_stale": lambda r: r.jobs.fail_if_stale("j", status=JobStatus.RUNNING, older_than_seconds=1,
+                                                         error_code="c", error_message="m", tenant_id="t"),
+    "profiles.get": lambda r: r.profiles.get(tenant_id="t"),
+    "profiles.save": lambda r: r.profiles.save("Azienda", tenant_id="t"),
+    "conversations.create": lambda r: r.conversations.create("u", tenant_id="t"),
+    "conversations.get": lambda r: r.conversations.get("c", tenant_id="t"),
+    "conversations.add_messages": lambda r: r.conversations.add_messages("c", [("user", "x")], tenant_id="t"),
+    "conversations.list_messages": lambda r: r.conversations.list_messages("c", tenant_id="t"),
+    "recipients.add": lambda r: r.recipients.add("email", "a@b.it", tenant_id="t"),
+    "recipients.list_active": lambda r: r.recipients.list_active(tenant_id="t"),
+    "recipients.deactivate": lambda r: r.recipients.deactivate("x", tenant_id="t"),
+    "recipients.deactivate_all": lambda r: r.recipients.deactivate_all(tenant_id="t"),
+    "alert_log.was_sent": lambda r: r.alert_log.was_sent(*SENT, tenant_id="t"),
+    "alert_log.record": lambda r: r.alert_log.record(*SENT, "failed", tenant_id="t"),
+}
+
+
+@pytest.mark.offline
+def test_the_binding_table_covers_every_protocol_method():
+    declared = {f"{attribute}.{name}" for protocol, attribute in PAIRS.items()
+                for name in _methods(getattr(protocols, protocol))}
+    assert declared == set(BOUND_CALLS)
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(BOUND_CALLS))
+def test_every_repository_method_binds_its_tenant_first(method):
+    session = FirstStatements()
+    with pytest.raises(_Reached):
+        BOUND_CALLS[method](_repos(session))
+    assert session.statements[0] == (BIND, ("app.tenant_id", "t"))
 
 
 # ----------------------------------------------------------------------------- contract shape and selection

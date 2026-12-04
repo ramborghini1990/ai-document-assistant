@@ -13,17 +13,62 @@ Differences from the SQLite schema, all on purpose:
 - `document_chunks` (the vector index, ADR 0008) has no SQLite counterpart: SQLite installs keep vectors in Chroma. Its
   `embedding` column has no fixed dimension; rows are separated by `embedding_model`.
 Timestamps and JSON stay `TEXT`, so values are stored exactly as given.
+
+Row-level security (ADR 0010): every table has it enabled and forced, with the policy `tenant_isolation`: a transaction
+reads and writes the rows of the tenant it was bound to (`pg_connection.tenant_session`), and none without one. The
+single exception is `cross_tenant_count`: reading active deadlines while the count flag is set. Policies do not apply to
+a superuser or a `BYPASSRLS` role, so the setup refuses to run as one. The blocks below change only what is missing,
+because `ALTER TABLE` and `CREATE POLICY` lock exclusively: a changed policy needs a new name and a statement that drops
+the old one.
 """
 from __future__ import annotations
 
 from typing import Tuple
 
-from app.storage.pg_connection import Connect, connection
+from app.storage.errors import StorageError
+from app.storage.pg_connection import COUNT_SETTING, TENANT_SETTING, Connect, PgSession, connection
 
 _LOCK_KEY = 4_071_202_612
 _NOW = """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"')"""
 
-STATEMENTS: Tuple[str, ...] = (
+#: The rows of the session tenant. After a transaction-local setting ends, a reused session reports `''`, not NULL.
+OWN_ROWS = f"tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')"
+
+_ENABLE = """DO $$
+BEGIN
+  IF NOT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = '{table}'::regclass) THEN
+    ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
+  END IF;
+END
+$$"""
+_POLICY = """DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = '{table}'::regclass AND polname = '{name}') THEN
+    CREATE POLICY {name} ON {table} {rule};
+  END IF;
+END
+$$"""
+_COUNT_RULE = "FOR SELECT USING (active AND current_setting('{setting}', true) = 'on')"
+#: Every table of this module.
+_PROTECTED: Tuple[str, ...] = (
+    "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events", "deadlines",
+    "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log", "document_chunks")
+
+
+def _row_security() -> Tuple[str, ...]:
+    own = f"FOR ALL USING ({OWN_ROWS}) WITH CHECK ({OWN_ROWS})"
+    out = []
+    for table in _PROTECTED:
+        out.append(_ENABLE.format(table=table))
+        out.append(_POLICY.format(table=table, name="tenant_isolation", rule=own))
+    # permissive policies add up: this one widens reading only, so a write still needs `tenant_isolation`
+    out.append(_POLICY.format(table="deadlines", name="cross_tenant_count",
+                              rule=_COUNT_RULE.format(setting=COUNT_SETTING)))
+    return tuple(out)
+
+
+_TABLE_STATEMENTS: Tuple[str, ...] = (
     f"""CREATE TABLE IF NOT EXISTS users (
   tenant_id TEXT NOT NULL,
   id TEXT NOT NULL,
@@ -209,9 +254,21 @@ FOR EACH STATEMENT EXECUTE FUNCTION review_events_append_only()""",
     "(tenant_id, deadline_id, due_date, threshold_days, channel, recipient) WHERE status = 'sent'",
 )
 
+STATEMENTS: Tuple[str, ...] = _TABLE_STATEMENTS + _row_security()
+
+
+def _require_restricted_role(db: PgSession) -> None:
+    """Fail closed: a role that may skip the policies, or whose attributes cannot be read, never serves the data."""
+    role = db.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").fetchone()
+    if role is None or role["rolsuper"] is not False or role["rolbypassrls"] is not False:
+        raise StorageError("the PostgreSQL role of DATABASE_URL must be neither a superuser nor BYPASSRLS: row-level "
+                           "security would not apply to it (README.md, 'Optional: PostgreSQL backend'; ADR 0010)")
+
 
 def ensure_postgres_tables(connect: Connect = connection) -> None:
+    """Idempotent. `StorageError`, before any DDL, for a role that row-level security would not bind."""
     with connect() as db:
+        _require_restricted_role(db)
         db.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
         for statement in STATEMENTS:
             db.execute(statement)

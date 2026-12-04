@@ -6,7 +6,7 @@ from typing import List, Optional
 from app.domain.models import ExtractionResult
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
-from app.storage.pg_connection import Connect, connection
+from app.storage.pg_connection import Connect, connection, tenant_session
 from app.storage.pg_documents import require_live
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
@@ -27,7 +27,7 @@ class PostgresExtractionRepository:
         prepared = prepare.records(document_id, result)
         errors, processed = prepare.result_head(result)
         saved_at = format_timestamp(self._clock())
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             require_live(db, document_id, tenant)              # the lock also serialises two saves of one document
             scope = (document_id, schema, tenant)
             db.execute("DELETE FROM extraction_records WHERE document_id = %s AND schema_name = %s AND tenant_id = %s",
@@ -50,7 +50,7 @@ class PostgresExtractionRepository:
         tenant = resolve_tenant(tenant_id)
         require_text("load_result", "document_id", document_id)
         require_text("load_result", "schema", schema)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             # one statement, hence one snapshot: head and records always belong to the same save
             found = db.execute(
                 "SELECT r.module_id, r.errors_json, r.processed_json, c.id, c.record_json "
@@ -65,7 +65,7 @@ class PostgresExtractionRepository:
     def list_schemas(self, document_id: str, *, tenant_id: Optional[str] = None) -> List[str]:
         tenant = resolve_tenant(tenant_id)
         require_text("list_schemas", "document_id", document_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(
                 "SELECT schema_name FROM extraction_results WHERE document_id = %s AND tenant_id = %s "
                 "ORDER BY schema_name ASC", (document_id, tenant)).fetchall()
@@ -74,7 +74,7 @@ class PostgresExtractionRepository:
     def delete_for_document(self, document_id: str, *, tenant_id: Optional[str] = None) -> int:
         tenant = resolve_tenant(tenant_id)
         require_text("delete_for_document", "document_id", document_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             db.execute("DELETE FROM extraction_records WHERE document_id = %s AND tenant_id = %s",
                        (document_id, tenant))
             cursor = db.execute("DELETE FROM extraction_results WHERE document_id = %s AND tenant_id = %s",

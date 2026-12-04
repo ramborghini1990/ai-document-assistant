@@ -7,6 +7,7 @@ Rows are plain dicts keyed by column name, in one portable shape for both sides:
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -115,11 +116,13 @@ class SourcePlan:
 
 @dataclass(frozen=True)
 class Lookup:
-    """What to read from the target for one table."""
+    """What to read from the target for one table, and as which tenants: the target shows a transaction the rows of
+    one tenant at a time (ADR 0010)."""
 
     ids: Tuple[str, ...] = ()
     document_ids: Tuple[str, ...] = ()
     scope: Tuple[str, ...] = ()              # tables in `_UNIQUE`: rows that could collide under another key
+    tenants: Tuple[str, ...] = ()            # every tenant of the source
 
 
 @dataclass(frozen=True)
@@ -321,7 +324,15 @@ def _unique(values: Sequence[str]) -> Tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
+def _tenants(plan: SourcePlan) -> Tuple[str, ...]:
+    return tuple(sorted({str(row["tenant_id"]) for rows in plan.rows.values() for row in rows}))
+
+
 def lookup(plan: SourcePlan, table: str) -> Lookup:
+    return dataclasses.replace(_wanted(plan, table), tenants=_tenants(plan))
+
+
+def _wanted(plan: SourcePlan, table: str) -> Lookup:
     rows = plan.rows[table]
     if table == "document_pages":                      # every source document: a target-only page must be seen too
         return Lookup(document_ids=_unique([d["id"] for d in plan.rows["documents"]]))

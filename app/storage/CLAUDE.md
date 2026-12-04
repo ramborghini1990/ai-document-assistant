@@ -18,6 +18,11 @@ Loaded when Claude reads or edits files in this folder.
   returns rows, ids or tenant names.
 - Identity is `document_id`. `filename` / `source_document` are display names and never a lookup key. An empty
   id scope means "nothing", never "everything".
+- Row-level security (ADR 0010): every `pg_*.py` method works inside `pg_connection.tenant_session(self._connect,
+  tenant)`, never a bare `self._connect()`; the `tenant_id = %s` filters stay. A new PostgreSQL table goes into
+  `pg_schema._PROTECTED`. `allow_cross_tenant_count` has one caller, `count_active_other_tenants`; never add another.
+  Raw cross-tenant SQL (`pg_migrate.py`) binds the tenant it reads or writes. Add every new method to the binding table
+  in `tests/test_storage_pg_wiring.py`; server behaviour belongs in `tests/storage_contract/test_live_rls.py`.
 - Vector chunks (ADR 0008): `pg_vectors.py` is PostgreSQL only (SQLite installs use Chroma) and outside `Repositories`.
   It never calls a model; vectors arrive ready made. Same rules as a repository: `tenant_id` on every method, validation
   first, `embedding_model` separates collections. `document_chunks` is deliberately absent from `schema.py` and from the

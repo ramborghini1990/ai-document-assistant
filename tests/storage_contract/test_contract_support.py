@@ -1,7 +1,7 @@
 """The safety rules of the opt-in PostgreSQL leg (no server needed)."""
 import pytest
 
-from contract_support import refusal_reason, with_search_path
+from contract_support import refusal_reason, with_credentials, with_search_path
 
 LIVE = "postgresql://app:s3cret@db.internal:5432/prod"
 
@@ -37,3 +37,12 @@ def test_the_schema_is_selected_through_the_url_options():
 def test_the_search_path_includes_the_extension_schema():
     """The throw-away schema stays first (tables are created there); the pgvector type must still be visible."""
     assert with_search_path("postgresql://h/db", "s1", "ext") == "postgresql://h/db?options=-csearch_path%3Ds1%2Cext"
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("url", ["postgresql://admin:s3cret@db.internal:5433/contract?sslmode=disable",
+                                 "postgresql://db.internal:5433/contract?user=admin&sslmode=disable&password=s3cret"])
+def test_the_restricted_url_replaces_the_credentials_and_keeps_the_target(url):
+    """The live legs connect as a throw-away role: nothing of the administrator's credentials may survive."""
+    assert with_credentials(url, "role_x", "p@ss/word") == (
+        "postgresql://role_x:p%40ss%2Fword@db.internal:5433/contract?sslmode=disable")

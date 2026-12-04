@@ -25,8 +25,8 @@ def pooled(monkeypatch):
     reason = refusal_reason(TEST_URL, LIVE_URL)
     if reason:
         pytest.fail(reason)
-    with throwaway_schema(TEST_URL) as url:
-        monkeypatch.setenv("DATABASE_URL", url)
+    with throwaway_schema(TEST_URL) as target:
+        monkeypatch.setenv("DATABASE_URL", target.app_url)
         ensure_postgres_tables()
 
         def _open(max_size: int):

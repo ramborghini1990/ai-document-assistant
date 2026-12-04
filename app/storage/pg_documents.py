@@ -11,7 +11,7 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.errors import DocumentIdConflict, NotFound
-from app.storage.pg_connection import Connect, PgSession, connection
+from app.storage.pg_connection import Connect, PgSession, connection, tenant_session
 from app.storage.protocols import StoredDocument
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
@@ -37,7 +37,7 @@ class PostgresDocumentRepository:
         require_text("add", "filename", filename)
         doc_id = str(uuid.uuid4()) if document_id is None else require_text("add", "document_id", document_id)
         uploaded_at = format_timestamp(self._clock())
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             if db.execute("SELECT 1 AS found FROM users WHERE tenant_id = %s AND id = %s",
                           (tenant, user_id)).fetchone() is None:
                 raise NotFound(f"user {user_id!r} does not exist")
@@ -56,7 +56,7 @@ class PostgresDocumentRepository:
         sql = f"SELECT {rows.DOCUMENT_COLUMNS} FROM documents WHERE id = %s AND tenant_id = %s"
         if not include_removed:
             sql += " AND removed_at IS NULL"
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             row = db.execute(sql, (document_id, tenant)).fetchone()
         return None if row is None else rows.to_document(row)
 
@@ -67,7 +67,7 @@ class PostgresDocumentRepository:
         if not include_removed:
             sql += " AND removed_at IS NULL"
         sql += " ORDER BY uploaded_at ASC, seq ASC"
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(sql, (tenant,)).fetchall()
         return [rows.to_document(r) for r in found]
 
@@ -76,7 +76,7 @@ class PostgresDocumentRepository:
         require_text("mark_removed", "document_id", document_id)
         now = format_timestamp(self._clock())
         scope = (document_id, tenant)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             row = db.execute("SELECT removed_at FROM documents WHERE id = %s AND tenant_id = %s FOR UPDATE",
                              scope).fetchone()
             if row is None:
@@ -95,7 +95,7 @@ class PostgresDocumentRepository:
         require_text("save_pages", "document_id", document_id)
         values = [(tenant, document_id, index, number, text.encode("utf-8"), extra)
                   for index, number, text, extra in prepare.pages(pages)]
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             require_live(db, document_id, tenant)
             db.execute("DELETE FROM document_pages WHERE document_id = %s AND tenant_id = %s", (document_id, tenant))
             db.executemany(
@@ -105,7 +105,7 @@ class PostgresDocumentRepository:
     def get_pages(self, document_id: str, *, tenant_id: Optional[str] = None) -> Tuple[Mapping[str, Any], ...]:
         tenant = resolve_tenant(tenant_id)
         require_text("get_pages", "document_id", document_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(
                 "SELECT page_number, text_utf8, extra_json FROM document_pages "
                 "WHERE document_id = %s AND tenant_id = %s ORDER BY page_index ASC", (document_id, tenant)).fetchall()

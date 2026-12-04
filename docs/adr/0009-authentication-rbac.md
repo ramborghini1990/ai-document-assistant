@@ -88,3 +88,6 @@ has no login flow and stores no users, passwords or roles.
 - Roles in `schemas/*.json`: they are platform security policy, not domain configuration.
 - Separate user and reviewer claims: needs a second identity column in the jobs tables and the migration.
 - Role checks inside the services: the UI and the alerts CLI have no caller identity to check yet.
+
+## Addendum (2026-12-04): row-level security
+The separate step named above is done: ADR 0010.

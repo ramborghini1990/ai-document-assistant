@@ -6,7 +6,7 @@ from typing import Any, List, Optional, Sequence
 
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
-from app.storage.pg_connection import Connect, connection
+from app.storage.pg_connection import Connect, connection, tenant_session
 from app.storage.pg_documents import require_live
 from app.storage.protocols import ReviewEdit, ReviewEvent
 from app.storage.tenancy import resolve_tenant
@@ -28,7 +28,7 @@ class PostgresReviewRepository:
         values = [(str(uuid.uuid4()), tenant, document_id, e.module_id, e.schema_name, e.record_key, e.source_page,
                    e.field_name, old_json, new_json, reviewer_id, reviewed_at, e.reason)
                   for e, old_json, new_json in prepared]
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             require_live(db, document_id, tenant)
             db.executemany(
                 f"INSERT INTO review_events ({rows.REVIEW_COLUMNS}) "
@@ -51,6 +51,6 @@ class PostgresReviewRepository:
             sql += " AND record_key = %s"
             params.append(require_text("list_events", "record_key", record_key))
         sql += " ORDER BY reviewed_at ASC, seq ASC"
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(sql, params).fetchall()
         return [rows.to_event(r) for r in found]

@@ -21,7 +21,7 @@ from app.storage.pg_migrate import PostgresMigrationTarget
 from app.storage.pg_schema import ensure_postgres_tables
 from app.storage.protocols import ReviewEdit
 from app.storage.schema import ensure_storage_tables
-from contract_support import refusal_reason, throwaway_schema
+from contract_support import admin_connection, refusal_reason, throwaway_schema
 
 pytestmark = pytest.mark.postgres
 
@@ -36,19 +36,19 @@ def target(monkeypatch):
     reason = refusal_reason(TEST_URL, LIVE_URL)
     if reason:
         pytest.fail(reason)
-    with throwaway_schema(TEST_URL) as url:
-        monkeypatch.setenv("DATABASE_URL", url)
-        yield url
+    with throwaway_schema(TEST_URL) as throwaway:
+        monkeypatch.setenv("DATABASE_URL", throwaway.app_url)
+        yield throwaway
 
 
-def sql(statement, params=()):
-    with pg_connection.connection() as db:
-        cursor = db.execute(statement, params)
-        return cursor.fetchall()
+def sql(target, statement, params=()):
+    """Raw inspection as the administrator: every tenant's rows."""
+    with admin_connection(target.admin_url) as db:
+        return db.execute(statement, params or None).fetchall()
 
 
-def count(table):
-    return sql(f"SELECT COUNT(*) AS total FROM {table}")[0]["total"]
+def count(target, table):
+    return sql(target, f"SELECT COUNT(*) AS total FROM {table}")[0]["total"]
 
 
 def tables_present():
@@ -173,7 +173,7 @@ def test_a_recipient_added_in_postgres_first_blocks_the_migration(isolated_datab
     report = migrate(isolated_database)
     assert report.blocked and [(c.table, c.code) for c in report.comparison.conflicts] == [
         ("alert_recipients", "already_stored")]
-    assert count("documents") == 0
+    assert count(target, "documents") == 0
 
 
 def test_listing_order_is_preserved_when_timestamps_tie(isolated_database, target):
@@ -191,20 +191,20 @@ def test_listing_order_is_preserved_when_timestamps_tie(isolated_database, targe
 def test_users_keep_their_ids_and_creation_times(isolated_database, target):
     _, owners, idle = seed()
     migrate(isolated_database)
-    stored = {(r["tenant_id"], r["id"]) for r in sql("SELECT tenant_id, id FROM users")}
+    stored = {(r["tenant_id"], r["id"]) for r in sql(target, "SELECT tenant_id, id FROM users")}
     assert {("a", owners["a"]), ("b", owners["b"]), ("default", idle)} <= stored and len(stored) == 4
     source = {r["id"]: r["created_at"] for r in cli.read_source(isolated_database)["users"]}
-    assert all(r["created_at"] == source[r["id"]] for r in sql("SELECT id, created_at FROM users"))
+    assert all(r["created_at"] == source[r["id"]] for r in sql(target, "SELECT id, created_at FROM users"))
 
 
 def test_a_rerun_is_a_no_op(isolated_database, target):
     seed()
     first = migrate(isolated_database)
-    before = [sql(f"SELECT * FROM {t.name} ORDER BY 1, 2, 3") for t in mp.TABLES]
+    before = [sql(target, f"SELECT * FROM {t.name} ORDER BY 1, 2, 3") for t in mp.TABLES]
     second = migrate(isolated_database)
     assert second.written and not any(second.comparison.to_insert.values())
     assert second.comparison.identical == {t.name: len(first.plan.rows[t.name]) for t in mp.TABLES}
-    assert [sql(f"SELECT * FROM {t.name} ORDER BY 1, 2, 3") for t in mp.TABLES] == before
+    assert [sql(target, f"SELECT * FROM {t.name} ORDER BY 1, 2, 3") for t in mp.TABLES] == before
 
 
 def test_review_events_are_copied_and_stay_append_only(isolated_database, target):
@@ -212,10 +212,10 @@ def test_review_events_are_copied_and_stay_append_only(isolated_database, target
 
     seed()
     migrate(isolated_database)
-    assert count("review_events") == 16
+    assert count(target, "review_events") == 16
     for attack in ("UPDATE review_events SET reviewer_id = 'x'", "DELETE FROM review_events"):
         with pytest.raises(psycopg.DatabaseError, match="append-only"):
-            with pg_connection.raw_connection() as conn:
+            with admin_connection(target.admin_url) as conn:
                 conn.execute(attack)
 
 
@@ -227,7 +227,7 @@ def test_a_conflict_leaves_the_target_untouched(isolated_database, target):
     repos.documents.add(owners["a"], "nuovo.pdf", tenant_id="a")
     report = migrate(isolated_database)
     assert report.blocked and {c.table for c in report.comparison.conflicts} == {"deadlines"}
-    assert count("documents") == 9                                    # the new source document was not copied
+    assert count(target, "documents") == 9                                    # the new source document was not copied
 
 
 def test_a_failure_half_way_leaves_no_row(isolated_database, target):
@@ -242,7 +242,7 @@ def test_a_failure_half_way_leaves_no_row(isolated_database, target):
     with pytest.raises(MigrationRolledBack):
         cli.run_migration(isolated_database, dry_run=False, target=Failing)
     assert tables_present() == {t.name for t in mp.TABLES}
-    assert [count(t.name) for t in mp.TABLES] == [0] * len(mp.TABLES)
+    assert [count(target, t.name) for t in mp.TABLES] == [0] * len(mp.TABLES)
 
 
 def test_a_dry_run_leaves_an_empty_schema_empty(isolated_database, target):
@@ -269,15 +269,29 @@ def test_two_tenants_stay_isolated(isolated_database, target):
     assert {d.tenant_id for d in repos.deadlines.list_active(tenant_id="b")} == {"b"}
 
 
-def test_an_id_already_taken_by_another_tenant_is_a_conflict(isolated_database, target):
-    seed()
+def _take_the_legacy_deadline(tenant):
     ensure_postgres_tables()
     build_postgres_repositories().deadlines.upsert("dl-legacy", "m", "s", "f", "altro", "2027-01-31", [1],
-                                                   tenant_id="intruso")
+                                                   tenant_id=tenant)
+
+
+def test_an_id_already_taken_by_another_tenant_is_a_conflict(isolated_database, target):
+    seed()
+    _take_the_legacy_deadline("b")                               # a tenant of the source, but not the row's
     report = migrate(isolated_database)
     assert [(c.table, c.key, c.code) for c in report.comparison.conflicts] == [
         ("deadlines", "dl-legacy", "other_tenant")]
-    assert count("documents") == 0
+    assert count(target, "documents") == 0
+
+
+def test_an_id_taken_by_a_tenant_outside_the_source_stops_the_insert(isolated_database, target):
+    """Row-level security hides that tenant from the comparison (ADR 0010): the primary key still refuses the row."""
+    seed()
+    _take_the_legacy_deadline("intruso")
+    assert not migrate(isolated_database, dry_run=True).blocked
+    with pytest.raises(MigrationRolledBack, match="deadlines"):
+        migrate(isolated_database)
+    assert count(target, "documents") == 0 and count(target, "deadlines") == 1
 
 
 def test_active_jobs_keep_their_status(isolated_database, target):
@@ -303,5 +317,5 @@ def test_a_sent_alert_is_not_resent_after_migration(isolated_database, target):
 def test_the_command_line_runs_end_to_end(isolated_database, target):
     seed()
     assert cli.main(["--dry-run"]) == 0 and tables_present() == set()
-    assert cli.main([]) == 0 and count("documents") == 9
-    assert cli.main([]) == 0 and count("documents") == 9
+    assert cli.main([]) == 0 and count(target, "documents") == 9
+    assert cli.main([]) == 0 and count(target, "documents") == 9

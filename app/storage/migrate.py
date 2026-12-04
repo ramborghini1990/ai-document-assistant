@@ -140,6 +140,8 @@ def _log_report(report: MigrationReport) -> None:
         logger.error("migration_blocked problems=%d conflicts=%d: nothing was written", len(plan.problems),
                      0 if comparison is None else len(comparison.conflicts))
     elif report.dry_run:
+        logger.info("migration_dry_run_scope: only the target rows of the source's tenants are visible and were compared "
+                    "(row-level security, ADR 0010); an id or key held by another tenant stops the apply")
         logger.info("migration_dry_run_ok: nothing was written")
     else:
         logger.info("migration_done: committed and verified")

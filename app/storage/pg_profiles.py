@@ -6,7 +6,7 @@ from typing import Optional
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.errors import StorageError
-from app.storage.pg_connection import Connect, connection
+from app.storage.pg_connection import Connect, connection, tenant_session
 from app.storage.protocols import StoredProfile
 from app.storage.tenancy import resolve_tenant
 
@@ -18,7 +18,7 @@ class PostgresProfileRepository:
 
     def get(self, *, tenant_id: Optional[str] = None) -> Optional[StoredProfile]:
         tenant = resolve_tenant(tenant_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             row = db.execute(f"SELECT {rows.PROFILE_COLUMNS} FROM company_profile WHERE tenant_id = %s",
                              (tenant,)).fetchone()
         return None if row is None else rows.to_profile(row)
@@ -28,7 +28,7 @@ class PostgresProfileRepository:
         tenant = resolve_tenant(tenant_id)
         values = prepare.profile(company_name, vat_number, address, rsga_name, technical_director)
         stamp = format_timestamp(self._clock())
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             row = db.execute(
                 "INSERT INTO company_profile (tenant_id, company_name, vat_number, address, rsga_name, "
                 "technical_director, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s) "

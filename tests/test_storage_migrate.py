@@ -217,6 +217,16 @@ def test_users_without_activity_get_the_configured_default_tenant(isolated_datab
     assert [u["tenant_id"] for u in database.tables["users"] if u["id"] == idle] == ["acme"]
 
 
+@pytest.mark.offline
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_dry_run_says_which_target_rows_it_could_not_compare(wired, caplog, dry_run):
+    """Row-level security hides a tenant that only the target has (ADR 0010): a clean dry run must not read as proof."""
+    seed()
+    with caplog.at_level(logging.INFO, logger="app"):
+        assert cli.main(["--dry-run"] if dry_run else []) == 0
+    assert ("migration_dry_run_scope" in caplog.text) is dry_run
+
+
 # ----------------------------------------------------------------------------- command line
 @pytest.fixture
 def wired(monkeypatch):

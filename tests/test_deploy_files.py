@@ -7,10 +7,12 @@ import pytest
 import yaml
 
 from app.config import get_database_url
+from app.storage.pg_schema import STATEMENTS
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_SERVICES = ("ui", "api", "worker")
 BACKING_SERVICES = ("postgres", "redis")
+ROLE_SCRIPT = "deploy/postgres/10-app-role.sh"
 
 
 def _text(name: str) -> str:
@@ -64,18 +66,67 @@ def test_ui_and_api_bind_to_localhost_by_default(services):
         assert port.startswith("${BIND_ADDRESS:-127.0.0.1}:"), name       # `:-`: a blank value stays on localhost
 
 
+def _required(variable: str):
+    return re.compile(r"\$\{" + variable + r":\?[^}]*\}")
+
+
 @pytest.mark.offline
-def test_compose_has_no_literal_secret_and_requires_the_database_password(services):
-    required = re.compile(r"\$\{POSTGRES_PASSWORD:\?[^}]*\}")
-    assert required.fullmatch(services["postgres"]["environment"]["POSTGRES_PASSWORD"])
+def test_compose_has_no_literal_secret_and_requires_both_database_passwords(services):
+    postgres = services["postgres"]["environment"]
+    assert _required("POSTGRES_PASSWORD").fullmatch(postgres["POSTGRES_PASSWORD"])
+    assert _required("POSTGRES_APP_PASSWORD").fullmatch(postgres["POSTGRES_APP_PASSWORD"])
     for name in APP_SERVICES:
         environment = services[name]["environment"]
-        assert required.fullmatch(environment["PGPASSWORD"]), name
+        assert _required("POSTGRES_APP_PASSWORD").fullmatch(environment["PGPASSWORD"]), name
         url = re.sub(r"\$\{[^}]*\}", "x", environment["DATABASE_URL"])
         assert re.fullmatch(r"postgresql://x@postgres:5432/x", url), name     # no password in the URL
         for key, value in environment.items():
-            if re.search(r"PASSWORD|TOKEN|SECRET|API_KEY", key):
+            if key == "POSTGRES_PASSWORD":
+                assert value == "", name                                      # blanked: see the superuser test
+            elif re.search(r"PASSWORD|TOKEN|SECRET|API_KEY", key):
                 assert str(value).startswith("${"), f"{name}: literal {key}"
+
+
+@pytest.mark.offline
+def test_the_application_never_connects_as_the_database_superuser(services):
+    """Row-level security does not apply to a superuser (ADR 0010): `POSTGRES_USER` is one, the application is not."""
+    postgres = services["postgres"]["environment"]
+    for name in APP_SERVICES:
+        environment = services[name]["environment"]
+        assert environment["DATABASE_URL"].startswith("postgresql://" + postgres["POSTGRES_APP_USER"] + "@"), name
+        assert environment["POSTGRES_PASSWORD"] == "", name            # `.env` would hand over the administrator's
+    default = re.compile(r"\$\{\w+:-(\w+)\}")
+    assert default.fullmatch(postgres["POSTGRES_APP_USER"]).group(1) != default.fullmatch(
+        postgres["POSTGRES_USER"]).group(1)
+    assert f"./{ROLE_SCRIPT}:/docker-entrypoint-initdb.d/10-app-role.sh:ro" in services["postgres"]["volumes"]
+
+
+@pytest.mark.offline
+def test_the_role_script_creates_a_role_that_cannot_bypass_row_security():
+    script = _text(ROLE_SCRIPT)
+    (attributes,) = re.findall(r'ALTER ROLE :"app_user" WITH ([A-Z ]+) PASSWORD', script)
+    assert {"LOGIN", "NOSUPERUSER", "NOBYPASSRLS", "NOCREATEROLE", "NOCREATEDB", "NOREPLICATION"} <= set(
+        attributes.split())
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in script                      # the role itself may not
+    assert 'GRANT USAGE, CREATE ON SCHEMA public TO :"app_user"' in script
+    assert '"$POSTGRES_APP_USER" = "$POSTGRES_USER"' in script                    # never turns the admin into the app
+    assert "\\getenv app_password POSTGRES_APP_PASSWORD" in script                  # not on a command line
+    assert "$POSTGRES_APP_PASSWORD" not in script.replace("${POSTGRES_APP_PASSWORD:?", "")
+
+
+@pytest.mark.offline
+def test_the_role_script_hands_over_only_the_applications_tables():
+    """Run by hand on an existing database, it must not take over whatever else lives in `public`."""
+    (listed,) = re.findall(r"tablename IN \(([^)]*)\)", _text(ROLE_SCRIPT))
+    assert set(re.findall(r"'(\w+)'", listed)) == set(
+        re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", "\n".join(STATEMENTS)))
+
+
+@pytest.mark.offline
+def test_the_role_script_has_unix_line_endings():
+    """A CRLF script does not run in the container, and this repository is also checked out on Windows."""
+    assert b"\r" not in (ROOT / ROLE_SCRIPT).read_bytes()
+    assert "*.sh text eol=lf" in _lines(".gitattributes")
 
 
 @pytest.mark.offline
@@ -96,7 +147,8 @@ def test_app_services_share_the_data_volume_and_backend_settings(services, monke
 def test_backing_services_keep_their_data_on_named_volumes(compose, services):
     mounts = {"postgres": "postgres_data:/var/lib/postgresql/data", "redis": "redis_data:/data"}
     for name, mount in mounts.items():
-        assert services[name]["volumes"] == [mount], name
+        named = [v for v in services[name]["volumes"] if not v.startswith("./")]
+        assert named == [mount], name
     assert set(compose["volumes"]) == {"app_data", "postgres_data", "redis_data"}
     assert "--appendonly" in services["redis"]["command"]
 
@@ -155,7 +207,7 @@ def test_every_compose_variable_is_documented_in_the_readme(services):
     for service in services.values():
         names.update(service.get("environment", {}))
     readme = _text("README.md")
-    assert {"POSTGRES_PASSWORD", "BIND_ADDRESS"} <= names
+    assert {"POSTGRES_PASSWORD", "POSTGRES_APP_USER", "POSTGRES_APP_PASSWORD", "BIND_ADDRESS"} <= names
     for name in sorted(names | {"DB_POOL_MIN_SIZE", "DB_POOL_MAX_SIZE", "DB_POOL_TIMEOUT_SECONDS", "GEMINI_API_KEY"}):
         assert f"`{name}`" in readme, f"{name} is not documented in README.md"
 

@@ -4,6 +4,7 @@ import dataclasses
 import os
 import threading
 from datetime import date, datetime
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ from app.storage.errors import DocumentsNotIndexed, EmbeddingDimensionMismatch, 
 from app.storage.factory import build_postgres_repositories
 from app.storage.pg_schema import ensure_postgres_tables
 from app.storage.pg_vectors import PostgresChunkStore
-from contract_support import refusal_reason, throwaway_schema
+from contract_support import admin_connection, refusal_reason, throwaway_schema
 from fakes_support import FakeAnswers, FakeEmbedder, FakeExtractor, FakeLoader
 
 TEST_URL = os.getenv("TEST_DATABASE_URL")
@@ -32,12 +33,13 @@ def server(monkeypatch):
     reason = refusal_reason(TEST_URL, LIVE_URL)
     if reason:
         pytest.fail(reason)
-    with throwaway_schema(TEST_URL) as url:
-        monkeypatch.setenv("DATABASE_URL", url)
+    with throwaway_schema(TEST_URL) as target:
+        monkeypatch.setenv("DATABASE_URL", target.app_url)
         ensure_postgres_tables()
         ensure_postgres_tables()                                  # a second start changes nothing
         try:
-            yield SimpleNamespace(repos=build_postgres_repositories(), store=PostgresChunkStore())
+            yield SimpleNamespace(repos=build_postgres_repositories(), store=PostgresChunkStore(),
+                                  admin=partial(admin_connection, target.admin_url))
         finally:
             pg_connection.close_pool()
 
@@ -57,8 +59,8 @@ def _indexed(server, tenant="a", text="testo", vector=(1.0, 0.0), model=MODEL):
     return document
 
 
-def _rows():
-    with pg_connection.connection() as db:
+def _rows(server):
+    with server.admin() as db:
         return db.execute("SELECT tenant_id, document_id, embedding_model FROM document_chunks "
                           "ORDER BY document_id, chunk_index").fetchall()
 
@@ -83,7 +85,7 @@ def test_another_tenant_cannot_add_chunks_to_a_document(server):
     with pytest.raises(NotFound):
         server.store.save([_chunk(mine, "mio"), _chunk(theirs, "intruso")], [[1.0, 0.0], [1.0, 0.0]], model=MODEL,
                           tenant_id="b")
-    assert [(r["tenant_id"], r["document_id"]) for r in _rows()] == [("a", theirs)]      # nothing of the batch either
+    assert [(r["tenant_id"], r["document_id"]) for r in _rows(server)] == [("a", theirs)]      # nothing of the batch either
 
 
 def test_the_database_rejects_a_cross_tenant_chunk_row(server):
@@ -91,10 +93,10 @@ def test_the_database_rejects_a_cross_tenant_chunk_row(server):
 
     theirs = _document(server, "a")
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
-        with pg_connection.connection() as db:
+        with server.admin() as db:                      # the administrator: only the foreign key can refuse this
             db.execute("INSERT INTO document_chunks (tenant_id, document_id, embedding_model, chunk_index, "
                        "page_number, text_utf8, embedding) VALUES ('b', %s, 'm', 0, 1, ''::bytea, '[1]')", (theirs,))
-    assert _rows() == []
+    assert _rows(server) == []
 
 
 def test_chunks_of_another_model_are_never_compared(server):
@@ -127,7 +129,7 @@ def test_concurrent_saves_cannot_mix_dimensions(server):
             outcome.append(exc)
 
     writer = threading.Thread(target=save_second, daemon=True)
-    with pg_connection.raw_connection() as pending:                  # the first writer, caught just before its commit
+    with server.admin() as pending:                                  # the first writer, caught just before its commit
         pending.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))", ("a", MODEL))
         pending.execute("INSERT INTO document_chunks (tenant_id, document_id, embedding_model, chunk_index, "
                         "page_number, text_utf8, embedding) VALUES ('a', %s, %s, 0, 1, ''::bytea, '[1,0,0]')",
@@ -137,7 +139,7 @@ def test_concurrent_saves_cannot_mix_dimensions(server):
         assert writer.is_alive(), f"the second writer did not wait: {outcome}"
     writer.join(timeout=20)
     assert len(outcome) == 1 and isinstance(outcome[0], EmbeddingDimensionMismatch), outcome
-    assert [r["document_id"] for r in _rows()] == [first]
+    assert [r["document_id"] for r in _rows(server)] == [first]
 
 
 def test_a_query_of_another_dimension_raises(server):
@@ -157,7 +159,7 @@ def test_gemini_sized_vectors_are_stored_and_searched(server):
 def test_a_removed_document_is_never_retrieved(server):
     document, kept = _indexed(server, text="rimosso"), _indexed(server, text="rimasto")
     server.repos.documents.mark_removed(document, tenant_id="a")                      # deletes the chunks itself
-    assert [r["document_id"] for r in _rows()] == [kept]
+    assert [r["document_id"] for r in _rows(server)] == [kept]
     assert [m.text for m in server.store.search([1.0, 0.0], [document, kept], 5, model=MODEL,
                                                 tenant_id="a")] == ["rimasto"]
     with pytest.raises(NotFound):
@@ -221,6 +223,6 @@ def test_upload_question_and_removal_through_the_services(server):
         ingestion.remove_document(other, document)
 
     ingestion.remove_document(context, document)
-    assert _rows() == []
+    assert _rows(server) == []
     with pytest.raises(NoDocuments):
         chat.answer_question(context, conversation, "chi?", [document])

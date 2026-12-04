@@ -14,7 +14,7 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from app.storage import prepare, rows
 from app.storage.errors import EmbeddingDimensionMismatch
-from app.storage.pg_connection import Connect, connection
+from app.storage.pg_connection import Connect, connection, tenant_session
 from app.storage.pg_documents import require_live
 from app.storage.protocols import ChunkMatch
 from app.storage.tenancy import resolve_tenant
@@ -36,7 +36,7 @@ class PostgresChunkStore:
         if not prepared:
             return 0
         documents = sorted({row[0] for row in prepared})               # one lock order for concurrent writers
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             for document_id in documents:
                 require_live(db, document_id, tenant)
             for document_id in documents:
@@ -61,14 +61,14 @@ class PostgresChunkStore:
         """Delete the chunks of this upload id, of every model. A no-op for an unknown or another tenant's id."""
         tenant = resolve_tenant(tenant_id)
         require_text("remove_document", "document_id", document_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             db.execute("DELETE FROM document_chunks WHERE document_id = %s AND tenant_id = %s", (document_id, tenant))
 
     def count(self, document_id: str, *, model: str, tenant_id: Optional[str] = None) -> int:
         tenant = resolve_tenant(tenant_id)
         require_text("count", "document_id", document_id)
         require_text("count", "model", model)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute("SELECT count(*) AS found FROM document_chunks WHERE document_id = %s "
                                "AND tenant_id = %s AND embedding_model = %s", (document_id, tenant, model)).fetchone()
         return 0 if found is None else int(found["found"])
@@ -82,7 +82,7 @@ class PostgresChunkStore:
         scope = prepare.scope_ids("unindexed", "document_ids", document_ids)
         if not scope:
             return ()
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(
                 "SELECT d.id AS id FROM documents d WHERE d.tenant_id = %s AND d.id = ANY(%s) AND d.removed_at IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM document_chunks c WHERE c.tenant_id = d.tenant_id "
@@ -100,7 +100,7 @@ class PostgresChunkStore:
         _, literal = prepare.vector("search.embedding", embedding)
         if not scope:
             return []
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(
                 "SELECT c.document_id, d.filename, c.page_number, c.chunk_index, c.text_utf8, "
                 "c.embedding <=> %s::vector AS distance FROM document_chunks c "

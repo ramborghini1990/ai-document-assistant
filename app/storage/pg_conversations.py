@@ -8,7 +8,7 @@ from typing import List, Optional, Sequence, Tuple
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.errors import NotFound
-from app.storage.pg_connection import Connect, connection
+from app.storage.pg_connection import Connect, connection, tenant_session
 from app.storage.protocols import StoredConversation, StoredMessage
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
@@ -23,7 +23,7 @@ class PostgresConversationRepository:
         tenant = resolve_tenant(tenant_id)
         require_text("create", "user_id", user_id)
         created = StoredConversation(str(uuid.uuid4()), tenant, user_id, format_timestamp(self._clock()))
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             if db.execute("SELECT 1 AS found FROM users WHERE tenant_id = %s AND id = %s",
                           (tenant, user_id)).fetchone() is None:
                 raise NotFound(f"user {user_id!r} does not exist")
@@ -34,7 +34,7 @@ class PostgresConversationRepository:
     def get(self, conversation_id: str, *, tenant_id: Optional[str] = None) -> Optional[StoredConversation]:
         tenant = resolve_tenant(tenant_id)
         require_text("get", "conversation_id", conversation_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             row = db.execute(f"SELECT {rows.CONVERSATION_COLUMNS} FROM conversations WHERE id = %s AND tenant_id = %s",
                              (conversation_id, tenant)).fetchone()
         return None if row is None else rows.to_conversation(row)
@@ -48,7 +48,7 @@ class PostgresConversationRepository:
         stored = [StoredMessage(str(uuid.uuid4()), tenant, conversation_id, role, content, stamp)
                   for role, content in pairs]
         encoded = [(m.message_id, tenant, conversation_id, m.role, m.content.encode("utf-8"), stamp) for m in stored]
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             if db.execute("SELECT 1 AS found FROM conversations WHERE id = %s AND tenant_id = %s",
                           (conversation_id, tenant)).fetchone() is None:
                 raise NotFound(f"conversation {conversation_id!r} not found")
@@ -60,7 +60,7 @@ class PostgresConversationRepository:
     def list_messages(self, conversation_id: str, *, tenant_id: Optional[str] = None) -> List[StoredMessage]:
         tenant = resolve_tenant(tenant_id)
         require_text("list_messages", "conversation_id", conversation_id)
-        with self._connect() as db:
+        with tenant_session(self._connect, tenant) as db:
             found = db.execute(
                 "SELECT id, tenant_id, conversation_id, role, content_utf8, created_at FROM messages "
                 "WHERE conversation_id = %s AND tenant_id = %s ORDER BY seq ASC", (conversation_id, tenant)).fetchall()

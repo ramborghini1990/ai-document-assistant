@@ -27,12 +27,20 @@ class Cursor:
         return self._many
 
 
+#: The statement that binds a transaction to its tenant (ADR 0010). The doubles record it apart from the SQL under test.
+BIND = "SELECT set_config(%s, %s, true)"
+
+
 class Session:
     def __init__(self, *cursors):
         self.statements = []
+        self.settings = []
         self._cursors = list(cursors)
 
     def execute(self, query, params=()):
+        if query == BIND:
+            self.settings.append(tuple(params))
+            return Cursor()
         self.statements.append((query, tuple(params)))
         return self._cursors.pop(0) if self._cursors else Cursor()
 
@@ -187,3 +195,30 @@ def test_mark_removed_deletes_chunks_in_the_same_transaction():
     build_postgres_repositories(connect=_connect(session, opened)).documents.mark_removed("d1", tenant_id="t")
     (delete,) = [(q, p) for q, p in session.statements if "DELETE FROM document_chunks" in q]
     assert "WHERE document_id = %s AND tenant_id = %s" in delete[0] and delete[1] == ("d1", "t") and opened == [1]
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name,call", [
+    ("save", lambda s: s.save([_chunk()], [[1.0, 0.0]], model=MODEL, tenant_id="t")),
+    ("remove_document", lambda s: s.remove_document("d1", tenant_id="t")),
+    ("count", lambda s: s.count("d1", model=MODEL, tenant_id="t")),
+    ("unindexed", lambda s: s.unindexed(["d1"], model=MODEL, tenant_id="t")),
+    ("search", lambda s: s.search([1.0, 0.0], ["d1"], 3, model=MODEL, tenant_id="t"))])
+def test_every_chunk_store_method_binds_its_tenant_first(name, call):
+    """The binding is the first statement of the one transaction of the method (ADR 0010)."""
+    statements = []
+
+    class Reached(Exception):
+        pass
+
+    class FirstStatements:
+        def execute(self, query, params=()):
+            statements.append((query, tuple(params)))
+            if len(statements) == 2:
+                raise Reached
+            return Cursor()
+
+    opened = []
+    with pytest.raises(Reached):
+        call(PostgresChunkStore(_connect(FirstStatements(), opened)))
+    assert opened == [1] and statements[0] == (BIND, ("app.tenant_id", "t"))

@@ -305,9 +305,20 @@ procedure in `docs/adr/0005-sqlite-postgres-migration.md`; otherwise the alerts 
 stop. See `docs/adr/0004-postgres-storage.md` and, for the opt-in contract tests against a real server,
 `docs/adr/0008-pgvector-index.md`.
 
-**The server needs the `pgvector` extension** (the image `pgvector/pgvector:pg16` has it). The app creates it at
-startup, which needs the right to create extensions; otherwise an administrator runs `CREATE EXTENSION vector;` once in
-the database. Without it the start fails.
+**The app must connect as a restricted role** (`docs/adr/0010-row-level-security.md`): PostgreSQL row-level security
+keeps the tenants apart, and it does not apply to a superuser or to a role with `BYPASSRLS`, so the start is refused for
+both. The role owns the tables and creates them at startup. **The server needs the `pgvector` extension** (the image
+`pgvector/pgvector:pg16` has it), which only an administrator can create. Once, as the administrator, in the database:
+
+```sql
+CREATE EXTENSION vector;
+CREATE ROLE document_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '...';
+GRANT USAGE, CREATE ON SCHEMA public TO document_app;
+```
+
+If the tables already exist and belong to the administrator, hand each of them and the function
+`review_events_append_only()` to that role (`ALTER TABLE ... OWNER TO`, `ALTER FUNCTION ... OWNER TO`).
+**Back up with the administrator**: `pg_dump` as the application role fails on the protected tables.
 
 With `DATABASE_URL` the document vectors are stored in PostgreSQL, per tenant (`docs/adr/0008-pgvector-index.md`);
 `CHROMA_SERVER_URL` and the `chroma_data/` folder are then ignored. **Existing documents have no vectors there yet**
@@ -339,7 +350,8 @@ Five services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, 
 `pgvector`: data and vectors) and `redis` (7).
 
 ```bash
-# in .env: set POSTGRES_PASSWORD, the AUTH_* settings of the API, and GEMINI_API_KEY for upload, extraction and chat
+# in .env: set POSTGRES_PASSWORD, POSTGRES_APP_PASSWORD, the AUTH_* settings of the API, and GEMINI_API_KEY for upload,
+# extraction and chat
 docker compose up -d --build
 docker compose ps          # wait until every service is "healthy"
 ```
@@ -365,10 +377,12 @@ Set in `.env` (compose reads it, and passes every other application setting in i
 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
-| `POSTGRES_PASSWORD` | none, **required** | Database password. Set it before the first start: changing it later does not change an existing database |
+| `POSTGRES_PASSWORD` | none, **required** | Password of the database administrator. Set it before the first start: changing it later does not change an existing database. It is not passed to the application |
+| `POSTGRES_APP_PASSWORD` | none, **required** | Password of the role the application connects as. Use a different one. To change it later, run the role script again (below) |
+| `POSTGRES_APP_USER` | `document_app` | That role (letters, digits, `_`); must differ from `POSTGRES_USER` |
 | `GEMINI_API_KEY` | none | Needed for every model call |
 | `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AUTH_PUBLIC_KEY_FILE` | none, **required** | How the API verifies tokens; the other `AUTH_*` settings are optional |
-| `POSTGRES_USER` / `POSTGRES_DB` | `app` / `app` | Database user and name (letters, digits, `_`) |
+| `POSTGRES_USER` / `POSTGRES_DB` | `app` / `app` | Database administrator and database name (letters, digits, `_`) |
 | `BIND_ADDRESS` | `127.0.0.1` | Host address the UI and API ports are published on |
 | `UI_PORT` / `API_PORT` | `8501` / `8000` | Published host ports |
 | `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` | see above | Connection pool of each process |
@@ -377,12 +391,27 @@ Set by `docker-compose.yml` for the containers (a value in `.env` does not overr
 
 | Variable | Value in the stack |
 | :--- | :--- |
-| `DATABASE_URL` | `postgresql://<user>@postgres:5432/<database>` (no password in the URL) |
-| `PGPASSWORD` | `POSTGRES_PASSWORD`, read by the PostgreSQL client library |
+| `DATABASE_URL` | `postgresql://<application role>@postgres:5432/<database>` (no password in the URL) |
+| `PGPASSWORD` | `POSTGRES_APP_PASSWORD`, read by the PostgreSQL client library |
 | `ASSISTANT_DB_PATH` | `/data/assistant.db` (not written while `DATABASE_URL` is set) |
 | `JOB_STAGING_DIR` | `/data/job_staging` (uploads waiting for the worker) |
 | `JOB_BACKEND` | `celery` |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` |
+
+**Two database roles** (`docs/adr/0010-row-level-security.md`). `POSTGRES_USER` administers the server and bypasses
+row-level security; `ui`, `api` and `worker` connect as `POSTGRES_APP_USER`, which cannot. The script
+`deploy/postgres/10-app-role.sh` creates that role when the database volume is first initialised. **A volume from an
+earlier release does not run it by itself**: back up the volumes, set `POSTGRES_APP_PASSWORD`, then run it once. It
+also hands the existing tables to the new role.
+
+```bash
+docker compose stop ui api worker
+docker compose up -d --wait postgres
+docker compose exec postgres sh /docker-entrypoint-initdb.d/10-app-role.sh
+docker compose up -d
+```
+
+A logical backup (`pg_dump`) must run as `POSTGRES_USER`.
 
 **Data** lives in the named volumes `app_data`, `postgres_data` and `redis_data`; it survives
 `docker compose down`. `docker compose down -v` **deletes it**. Back up all three together with the stack stopped.
@@ -493,5 +522,5 @@ tests/test_ui_theme.py::test_page_header_shows_official_slogan_and_escapes_tenan
 
 ### Planned V2 Enhancements
 * **FastAPI Backend Migration:** Decouple Streamlit to consume an asynchronous FastAPI REST/WebSocket backend.
-* **UI Sign-In & Row-Level Security:** Bring the API's token authentication to the UI and add tenant-aware PostgreSQL Row-Level Security.
+* **UI Sign-In:** Bring the API's token authentication to the UI.
 * **Chunk Batching & Context Pagination:** Implement adaptive sub-batching during embedding and multi-page chunk merging for documents exceeding 300 pages.

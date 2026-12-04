@@ -464,3 +464,14 @@ def test_the_alert_lookups_also_ask_for_rows_that_would_collide():
     recipients, log = mp.lookup(built, "alert_recipients"), mp.lookup(built, "alert_log")
     assert (recipients.ids, recipients.scope) == (("rcp-1",), ("a",))
     assert (log.ids, log.scope) == (("log-1",), ("dl-1",))
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("table", [t.name for t in mp.TABLES])
+def test_a_lookup_names_every_tenant_of_the_source(table):
+    """The target is read one tenant at a time (ADR 0010), for every table the tenants of the whole source: a row of one
+    of them that holds a source id must be seen, whichever table the source row is in."""
+    data = snapshot()
+    data["jobs"].append({**data["jobs"][0], "id": "job-2", "tenant_id": "b"})            # a tenant with one job only
+    built = plan(data)
+    assert built.problems == () and mp.lookup(built, table).tenants == ("a", "b")

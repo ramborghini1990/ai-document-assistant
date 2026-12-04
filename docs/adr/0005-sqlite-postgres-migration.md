@@ -87,3 +87,8 @@ Step 7 of the procedure changes: nothing is left to read from the SQLite file; k
 Since ADR 0008 the target needs `pgvector`, and PostgreSQL mode no longer reads Chroma: migrated documents have no
 vectors and a question about them is refused. "`document_id` is unchanged, so the chunks still belong to their documents"
 no longer holds. Re-indexing from `document_pages` is the agreed follow-up, to be done before a real cut-over.
+
+## Addendum (2026-12-04): row-level security
+The migration runs as the restricted role of ADR 0010. It binds each insert to the tenant of its row and reads the
+target once for every tenant of the source. A row of a tenant that the source does not have is not visible: if it holds
+a source id or key, the dry run does not report it and the migration rolls back at the insert.

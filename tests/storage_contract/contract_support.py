@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Sequence, Tuple, Type
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.storage.factory import Repositories
@@ -90,6 +90,14 @@ def with_search_path(url: str, schema: str, *also: str) -> str:
     return f"{url}{separator}options={quote(f'-csearch_path={",".join((schema, *also))}', safe='')}"
 
 
+def with_credentials(url: str, user: str, password: str) -> str:
+    """`url` for another role: same server and database, none of the original credentials (netloc or query)."""
+    parts = urlsplit(url)
+    netloc = f"{quote(user, safe='')}:{quote(password, safe='')}@{parts.netloc.rsplit('@', 1)[-1]}"
+    kept = [item for item in parts.query.split("&") if item and item.split("=", 1)[0] not in ("user", "password")]
+    return urlunsplit((parts.scheme, netloc, parts.path, "&".join(kept), parts.fragment))
+
+
 #: Where the suite installs pgvector when the test database does not have it yet (outside the throw-away schemas, which
 #: are dropped with everything in them).
 EXTENSION_SCHEMA = "contract_ext"
@@ -112,18 +120,46 @@ def extension_schema(url: str) -> str:
     return EXTENSION_SCHEMA
 
 
+@dataclass(frozen=True)
+class Throwaway:
+    """One isolated schema, reachable in two ways. `app_url`: a throw-away role that is neither superuser nor
+    `BYPASSRLS` and owns the schema, as the application runs. `admin_url`: the role of `TEST_DATABASE_URL`, for raw
+    inspection that row-level security must not narrow."""
+
+    app_url: str
+    admin_url: str
+
+
 @contextmanager
-def throwaway_schema(url: str) -> Iterator[str]:
-    """Create an isolated schema, yield a URL that works only inside it, and drop it afterwards."""
+def throwaway_schema(url: str) -> Iterator[Throwaway]:
+    """Create an isolated schema owned by a new restricted role, yield its URLs, and drop both afterwards. The role of
+    `url` must be allowed to create roles."""
     import psycopg
     from psycopg import sql
 
     extension = extension_schema(url)
-    name = f"contract_{uuid.uuid4().hex}"
+    suffix = uuid.uuid4().hex
+    name, role, password = f"contract_{suffix}", f"contract_role_{suffix}", uuid.uuid4().hex
     with psycopg.connect(url, autocommit=True) as admin:
-        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {}")
+                      .format(sql.Identifier(role), sql.Literal(password)))
+        admin.execute(sql.SQL("CREATE SCHEMA {} AUTHORIZATION {}").format(sql.Identifier(name), sql.Identifier(role)))
+        admin.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(extension), sql.Identifier(role)))
     try:
-        yield with_search_path(url, name, extension)
+        yield Throwaway(app_url=with_search_path(with_credentials(url, role, password), name, extension),
+                        admin_url=with_search_path(url, name, extension))
     finally:
         with psycopg.connect(url, autocommit=True) as admin:
             admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+            admin.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))         # the grant above
+            admin.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
+@contextmanager
+def admin_connection(admin_url: str) -> Iterator[Any]:
+    """One transaction of the administrator inside the throw-away schema; rows are dicts."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(admin_url, row_factory=dict_row) as conn:
+        yield conn

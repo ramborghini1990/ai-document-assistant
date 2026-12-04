@@ -39,6 +39,7 @@ This document defines the non-negotiable architectural invariants, development w
 - Use context managers with scoped connections to prevent database lockups (`sqlite3.OperationalError: database is locked`).
 - Never touch `assistant.db` during automated testing; tests must strictly use the `isolated_database` fixture in `tests/conftest.py`.
 - PostgreSQL is reached only through `app/storage/pg_connection.py`. Tests remove `DATABASE_URL`; a real server is used only through `TEST_DATABASE_URL`.
+- PostgreSQL tables have forced row-level security (ADR 0010): every transaction binds its tenant (`tenant_session`), every new table gets the policy, and the application role is never a superuser or `BYPASSRLS`.
 
 ### 🔴 Principle 5: Alerts & Notification Safeguards
 - Unconfigured notification clients (`notifiers.configured == False`) must count under `stats["simulated"]` and **MUST NOT** log `status = 'sent'` in `alert_logs`.
