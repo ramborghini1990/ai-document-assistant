@@ -1,13 +1,20 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 tenant-scoped `pgvector` index for PostgreSQL installs done (ADR 0008); next: re-index existing documents from `document_pages`, try the SQLite upgrade on a copy of the local database, decide on the unmigrated legacy tables, then cut over the local install.
+- **Current Milestone:** Phase 2 tenant-scoped `pgvector` index for PostgreSQL installs done (ADR 0008); local cut-over and re-indexing items closed (local data is demo data only). Next: authentication / RBAC, and tenant-aware Row-Level Security / concurrency.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
 - **Test Suite Status:** 1830/1830 offline Pytest tests passing and mypy strict clean (103 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (657 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-04 — Phase 2: local cut-over and re-indexing items closed
+- Decision: the rows in the local `assistant.db` (old test documents, `extracted_records`, `document_meta`) are demo and test data from company presentations. They are not migrated to PostgreSQL or re-indexed; a fresh PostgreSQL deployment starts clean.
+- Closed without implementation: re-indexing from `document_pages`, the trial of the SQLite upgrade on a copy of the local database, the decision on the two legacy tables (not copied) and the local cut-over. Recorded in the addendum of `docs/adr/0008-pgvector-index.md`.
+- Unchanged: `python -m app.storage.migrate` stays available; there is no re-indexing command, so a document without vectors for the configured embedding model must be uploaded again. The ADR 0007 upgrade and a real (not dry-run) migration have not been run on a user database.
+- Next: authentication / RBAC, and tenant-aware Row-Level Security / concurrency. Still open: tenant in Chroma (SQLite installs). `CLAUDE.md` §1 updated.
+- Documentation only. Suite: 1830 passed (unchanged); mypy strict clean on 103 source files (`python check_health.py`).
 
 ### 2026-12-04 — Phase 2: tenant-scoped vector index in PostgreSQL with `pgvector` (ADR 0008)
 - Storage: table `document_chunks` in `app/storage/pg_schema.py` (composite key to `documents`), `PostgresChunkStore` in `app/storage/pg_vectors.py` (exact cosine search, per tenant and embedding model); `mark_removed` in `app/storage/pg_documents.py` deletes the chunks.
@@ -224,6 +231,7 @@
 - **Hybrid Retrieval Engine:** Combine BM25 keyword matching with dense vector retrieval (Hybrid Search) for high-precision retrieval of legal articles and EER codes.
 - **Internal Compliance & Regulatory Database:** Dedicated repository storing company authorizations, past audits, and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground-truth for all extractions and calculations.
 - **Access Control & Telemetry:** Role-Based Access Control (RSGA / Technical Director / Auditor), SSO/LDAP integration, Prometheus metrics, and automated daily expiry daemon digests.
+- **Next priorities (set 2026-12-04):** authentication / RBAC; tenant-aware PostgreSQL Row-Level Security and concurrency.
 
 ### 🔵 PHASE 3: Sovereign — Fully On-Premises GPU Architecture (12 Months)
 - **Zero Document Egress (Data Sovereignty):** 100% offline, on-premises deployment with 0 external tokens escaping the enterprise perimeter.

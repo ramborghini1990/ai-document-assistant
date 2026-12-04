@@ -36,9 +36,9 @@ was only logged (ADR 0006, consequences).
 - One stateful store less in the stack; vectors are backed up, scoped and removed with the data they belong to.
 - Every PostgreSQL server used by the app, the migration CLI or `TEST_DATABASE_URL` needs `pgvector`, and the role needs
   the right to create the extension unless an administrator did it. Without it the whole schema setup fails.
-- **Existing documents have no vectors** after switching (migrated from SQLite, or indexed in Chroma). Re-indexing from
-  `document_pages` is the agreed follow-up (it costs embedding calls); until then they must be uploaded again. Changing
-  `GEMINI_EMBEDDING_MODEL` has the same effect; changing the output size of the same model is refused.
+- **Existing documents have no vectors** after switching (migrated from SQLite, or indexed in Chroma): they must be
+  uploaded again. Re-indexing from `document_pages` (it costs embedding calls) is not scheduled, see the addendum.
+  Changing `GEMINI_EMBEDDING_MODEL` has the same effect; changing the output size of the same model is refused.
 - `document_chunks` is the one table outside "additive in both schemas and in the migration": SQLite has no source for
   it (a test pins that it is the only one).
 - Search cost grows linearly with the chunks of the documents asked about.
@@ -78,3 +78,15 @@ docker stop doc-pg-test
 - An HNSW index on a `halfvec` cast: filtered approximate search can miss rows, for no measured gain yet.
 - The `pgvector` Python package: a dependency for what a cast does.
 - Answering from the indexed documents only: silently incomplete.
+
+## Addendum (2026-12-04): no local cut-over or re-indexing
+- The rows in the local `assistant.db` (old test documents, `extracted_records`, `document_meta`) are demo and test
+  data from company presentations (user decision). They are not migrated or re-indexed, and a fresh PostgreSQL
+  deployment starts clean.
+- This closes the re-indexing follow-up, including the condition in ADR 0005 (addendum on vectors) that it be done
+  before a real cut-over, and the local cut-over itself. The two legacy tables stay outside the migration.
+- There is still no re-indexing command. Before moving an install whose data must be kept, or changing the embedding
+  model on one, decide again between building it and uploading the documents again. The ADR 0007 upgrade and a real
+  (not dry-run) migration have not been run on a user database.
+- Next Phase 2 priorities: authentication / RBAC, and tenant-aware Row-Level Security / concurrency. Each needs its own
+  plan and ADR.

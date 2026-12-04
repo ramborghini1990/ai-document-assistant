@@ -13,8 +13,8 @@
 - Active phase: **Phase 2** (ADRs `0001`-`0008`). Done: service layer, FastAPI `/v1` (headers are unauthenticated
   claims), jobs, PostgreSQL (`DATABASE_URL`, default SQLite) with migration, pool and tenant-scoped tables and vectors
   (`pgvector`; Chroma without `DATABASE_URL`), Docker Compose stack.
-- Next: re-index existing documents into `pgvector`, try the SQLite upgrade on a copy of the local database, decide on
-  `extracted_records` / `document_meta`, then cut over. Open: authentication, tenant in Chroma (SQLite installs).
+- Next: authentication / RBAC, and tenant-aware Row-Level Security / concurrency. Open: tenant in Chroma (SQLite
+  installs). The local `assistant.db` is demo data (2026-12-04): no cut-over or re-indexing; PostgreSQL starts clean.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read phase numbers from it.
 
