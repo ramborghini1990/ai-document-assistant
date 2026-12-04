@@ -44,6 +44,73 @@ def list_limit(value: object) -> int:
     return value
 
 
+def profile(company_name: str, vat_number: str, address: str, rsga_name: str,
+            technical_director: str) -> Tuple[str, str, str, str, str]:
+    """The five profile values, unchanged. Blank is a value; anything but text is rejected."""
+    named = {"company_name": company_name, "vat_number": vat_number, "address": address, "rsga_name": rsga_name,
+             "technical_director": technical_director}
+    for name, value in named.items():
+        if not isinstance(value, str):
+            raise ValueError(f"save.{name} must be a str")
+    return company_name, vat_number, address, rsga_name, technical_director
+
+
+def messages(value: object) -> List[Tuple[str, str]]:
+    """`(role, content)` pairs: a non-blank role and any text, blank included."""
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("messages must be a non-empty list of (role, content) pairs")
+    out: List[Tuple[str, str]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError(f"messages[{index}] must be a (role, content) pair")
+        role, content = item
+        require_text(f"messages[{index}]", "role", role)
+        if not isinstance(content, str):
+            raise ValueError(f"messages[{index}].content must be a str")
+        out.append((role, content))
+    return out
+
+
+CHANNELS: Tuple[str, ...] = ("email", "sms")
+LogEntry = Tuple[str, str, int, str, str]                    # deadline_id, due_date, threshold_days, channel, recipient
+
+
+def _plain_text(owner: str, name: str, value: object) -> str:
+    """Non-blank text that every backend can hold: PostgreSQL `TEXT` has no NUL character."""
+    text = require_text(owner, name, value)
+    if "\x00" in text:
+        raise ValueError(f"{owner}.{name} must not contain a NUL character")
+    return text
+
+
+def channel(owner: str, value: object) -> str:
+    if not isinstance(value, str) or value not in CHANNELS:
+        raise ValueError(f"{owner}.channel must be one of {', '.join(CHANNELS)}")
+    return value
+
+
+def recipient(kind: object, address: object) -> Tuple[str, str]:
+    return channel("add", kind), _plain_text("add", "address", address)
+
+
+def log_key(owner: str, deadline_id: object, due_date: object, threshold_days: object, kind: object,
+            address: object) -> LogEntry:
+    """The key of one alert to one recipient. A negative threshold means overdue."""
+    if isinstance(threshold_days, bool) or not isinstance(threshold_days, int):
+        raise ValueError(f"{owner}.threshold_days must be an int")
+    return (_plain_text(owner, "deadline_id", deadline_id), _plain_text(owner, "due_date", due_date), threshold_days,
+            channel(owner, kind), _plain_text(owner, "recipient", address))
+
+
+def log_outcome(status: object, error: object) -> Tuple[str, Optional[str]]:
+    checked = _plain_text("record", "status", status)
+    if error is None:
+        return checked, None
+    if not isinstance(error, str) or "\x00" in error:
+        raise ValueError("record.error must be a str without NUL characters, or None")
+    return checked, error
+
+
 def pages(value: object) -> List[PageRow]:
     if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)) or not value:
         raise ValueError("pages must be a non-empty list of page mappings")

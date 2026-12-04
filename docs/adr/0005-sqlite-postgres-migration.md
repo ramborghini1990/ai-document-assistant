@@ -46,8 +46,7 @@ ids and timestamps (`record_edits`, `save_result`, `jobs.create`). The SQLite `u
 4. Set `DATABASE_URL`, run `python -m app.storage.migrate --dry-run` and fix what it reports.
 5. Run `python -m app.storage.migrate`.
 6. Run the dry run again: every table must show `to_insert=0`.
-7. Start the processes with `DATABASE_URL` set. Keep the SQLite file: conversations, messages, company profile, alert
-   recipients and the alert log stay in it (ADR 0004).
+7. Start the processes with `DATABASE_URL` set. Keep the SQLite file as a backup (ADR 0007).
 
 `.env` is loaded by `app.config`, so a `DATABASE_URL` written there also applies to step 3: comment it out until step 4.
 
@@ -78,3 +77,8 @@ ids and timestamps (`record_edits`, `save_result`, `jobs.create`). The SQLite `u
 - Skipping invalid rows and copying the rest: a partial archive that looks complete.
 - A generic table-copy statement built from names: weakens the guard against interpolated SQL.
 - A general migration library: a new dependency for one cut-over.
+
+## Addendum (2026-12-04): five more tables
+ADR 0007 adds `company_profile`, `conversations`, `messages`, `alert_recipients` and `alert_log` to the scope, with
+their blockers. Message content is converted to `BYTEA` like page text, and `alert_recipients.active` to boolean.
+Step 7 of the procedure changes: nothing is left to read from the SQLite file; keep it as a backup.

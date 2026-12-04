@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from alerts_support import log_alert, was_sent
 from app.alerts.deadlines import extract_deadlines_from_records, make_deadline_id, make_record_deadline_id
 from app.alerts.store import (
     deactivate_deadlines_for_document,
@@ -15,8 +16,6 @@ from app.alerts.store import (
     ensure_alert_tables,
     get_active_deadlines,
     get_connection,
-    is_alert_already_sent,
-    log_alert_result,
     upsert_deadline,
 )
 from app.extraction import extractor
@@ -379,7 +378,7 @@ def test_alert_sent_for_one_document_does_not_suppress_same_name_other_document(
     sync_deadlines_to_db(_payload(_rec(ID_B)), [DOC], active_doc_ids=[ID_B])
     by_doc = {d["source_document_id"]: d for d in get_active_deadlines()}
     a = by_doc[ID_A]
-    log_alert_result("log-a", a["id"], a["due_date"], 30, "email", "rsga@example.it", "sent")
-    assert is_alert_already_sent(a["id"], a["due_date"], 30, "email", "rsga@example.it") is True
+    log_alert(a["id"], a["due_date"], 30, "email", "rsga@example.it", "sent")
+    assert was_sent(a["id"], a["due_date"], 30, "email", "rsga@example.it") is True
     b = by_doc[ID_B]
-    assert is_alert_already_sent(b["id"], b["due_date"], 30, "email", "rsga@example.it") is False
+    assert was_sent(b["id"], b["due_date"], 30, "email", "rsga@example.it") is False

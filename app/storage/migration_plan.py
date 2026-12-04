@@ -65,13 +65,30 @@ TABLES: Tuple[TableSpec, ...] = (
     _spec("jobs", "id",
           "id tenant_id kind status requested_by params_json progress_done:int8 progress_total:int8 result_json? "
           "error_code? error_message? created_at started_at? heartbeat_at? finished_at?"),
+    _spec("company_profile", "tenant_id",
+          "tenant_id company_name vat_number? address? rsga_name? technical_director? updated_at?"),
+    _spec("conversations", "id", "id tenant_id user_id document_id? created_at?"),
+    _spec("messages", "id", "id tenant_id conversation_id role content:page_text created_at?"),
+    _spec("alert_recipients", "id", "id tenant_id channel address active:flag"),
+    _spec("alert_log", "id",
+          "id tenant_id deadline_id due_date threshold_days:int8 channel recipient status error? sent_at?"),
 )
 SPECS: Mapping[str, TableSpec] = {t.name: t for t in TABLES}
+#: `page_text` columns, where NUL is allowed: table -> (portable name, name of the UTF-8 `BYTEA` column in PostgreSQL).
+BYTEA_COLUMNS: Mapping[str, Tuple[str, str]] = {
+    "document_pages": ("text", "text_utf8"), "messages": ("content", "content_utf8")}
 
 #: Tables compared as whole sets: table -> (parent table, columns that identify one set).
 _SETS: Mapping[str, Tuple[str, Tuple[str, ...]]] = {
     "document_pages": ("documents", ("id",)),
     "extraction_records": ("extraction_results", ("document_id", "schema_name")),
+}
+#: A second uniqueness besides the key: table -> (columns, which rows it covers). A target row that holds the same
+#: values under another key is a conflict.
+_UNIQUE: Mapping[str, Tuple[Tuple[str, ...], Callable[[Mapping[str, Any]], bool]]] = {
+    "alert_recipients": (("tenant_id", "channel", "address"), lambda row: True),
+    "alert_log": (("tenant_id", "deadline_id", "due_date", "threshold_days", "channel", "recipient"),
+                  lambda row: bool(row["status"] == "sent")),
 }
 _SET_COLUMNS: Mapping[str, Tuple[str, ...]] = {
     "document_pages": ("document_id",), "extraction_records": ("document_id", "schema_name")}
@@ -102,6 +119,7 @@ class Lookup:
 
     ids: Tuple[str, ...] = ()
     document_ids: Tuple[str, ...] = ()
+    scope: Tuple[str, ...] = ()              # tables in `_UNIQUE`: rows that could collide under another key
 
 
 @dataclass(frozen=True)
@@ -199,20 +217,30 @@ def _content_problems(table: str, key: str, row: Mapping[str, Any]) -> List[Issu
     return found
 
 
+#: Links without a foreign key in PostgreSQL: table -> (column, the table it names).
+_LINKS: Mapping[str, Tuple[str, str]] = {
+    "deadlines": ("source_document_id", "documents"), "conversations": ("document_id", "documents"),
+    "alert_log": ("deadline_id", "deadlines")}
+#: Tables whose tenant a child or a link is checked against, by their `id`.
+_OWNERS: Tuple[str, ...] = ("documents", "deadlines", "conversations")
+
+
 def _parent_problems(table: str, key: str, row: Mapping[str, Any],
-                     documents: Mapping[Any, Any], results: Mapping[Any, Any]) -> List[Issue]:
-    if table == "deadlines":
-        # a link without a foreign key in either database: a missing document is legacy data and is copied as stored,
-        # a document of another tenant is not
-        linked = row["source_document_id"]
-        owner = None if linked is None else documents.get(linked)
+                     owners: Mapping[str, Mapping[Any, Any]]) -> List[Issue]:
+    if table in _LINKS:
+        # a missing target is legacy data and is copied as stored, a target of another tenant is not
+        column, target = _LINKS[table]
+        linked = row[column]
+        owner = None if linked is None else owners[target].get(linked)
         if isinstance(owner, str) and owner != row["tenant_id"]:
-            return [Issue(table, key, "tenant_mismatch", ("source_document_id",))]
+            return [Issue(table, key, "tenant_mismatch", (column,))]
         return []
     if table in ("document_pages", "extraction_results", "review_events"):
-        parents, parent_key = documents, row["document_id"]
+        parents, parent_key = owners["documents"], row["document_id"]
     elif table == "extraction_records":
-        parents, parent_key = results, (row["document_id"], row["schema_name"])
+        parents, parent_key = owners["extraction_results"], (row["document_id"], row["schema_name"])
+    elif table == "messages":
+        parents, parent_key = owners["conversations"], row["conversation_id"]
     else:
         return []
     if parent_key not in parents:
@@ -224,10 +252,10 @@ def _parent_problems(table: str, key: str, row: Mapping[str, Any],
 
 
 def _user_rows(source: Rows, default_tenant: str) -> Tuple[List[Row], List[Issue], int]:
-    """The SQLite `users` table has no tenant: a user gets one row per tenant of its documents and jobs, and the default
-    tenant (ADR-012) when it has neither. Problems name the row number: a user id may be caller-supplied."""
+    """The SQLite `users` table has no tenant: a user gets one row per tenant of its documents, jobs and conversations,
+    and the default tenant (ADR-012) when it has none. Problems name the row number: a user id may be caller-supplied."""
     activity: Dict[Any, Set[Any]] = {}
-    for table, column in (("documents", "user_id"), ("jobs", "requested_by")):
+    for table, column in (("documents", "user_id"), ("jobs", "requested_by"), ("conversations", "user_id")):
         for row in source.get(table, ()):
             activity.setdefault(row.get(column), set()).add(row.get("tenant_id"))
     spec = SPECS["users"]
@@ -255,9 +283,10 @@ def build_plan(source: Rows, default_tenant: str) -> SourcePlan:
     users, problems, idle = _user_rows(source, default_tenant)
     warnings: List[Issue] = []
     known_users = {u.get("id") for u in source.get("users", ())}
-    documents = {d.get("id"): d.get("tenant_id") for d in source.get("documents", ())}
-    results = {(r.get("document_id"), r.get("schema_name")): r.get("tenant_id")
-               for r in source.get("extraction_results", ())}
+    owners: Dict[str, Dict[Any, Any]] = {
+        name: {r.get("id"): r.get("tenant_id") for r in source.get(name, ())} for name in _OWNERS}
+    owners["extraction_results"] = {(r.get("document_id"), r.get("schema_name")): r.get("tenant_id")
+                                    for r in source.get("extraction_results", ())}
     out: Dict[str, Tuple[Row, ...]] = {"users": tuple(users)}
     for spec in TABLES[1:]:
         kept: List[Row] = []
@@ -266,9 +295,8 @@ def build_plan(source: Rows, default_tenant: str) -> SourcePlan:
             row: Row = {c.name: raw.get(c.name) for c in spec.columns}
             found = _shape_problems(spec, key, row)
             if not found:
-                found = _content_problems(spec.name, key, row) + _parent_problems(spec.name, key, row,
-                                                                                  documents, results)
-                if spec.name == "documents" and row["user_id"] not in known_users:
+                found = _content_problems(spec.name, key, row) + _parent_problems(spec.name, key, row, owners)
+                if spec.name in ("documents", "conversations") and row["user_id"] not in known_users:
                     found.append(Issue(spec.name, key, "user_missing", ("user_id",)))
             if found:
                 problems.extend(found)
@@ -302,7 +330,11 @@ def lookup(plan: SourcePlan, table: str) -> Lookup:
     if table == "extraction_records":
         return Lookup(ids=_unique([r["id"] for r in rows]),
                       document_ids=_unique([r["document_id"] for r in plan.rows["extraction_results"]]))
-    return Lookup(ids=_unique([r["id"] for r in rows]))
+    if table in _UNIQUE:
+        other = "tenant_id" if table == "alert_recipients" else "deadline_id"
+        return Lookup(ids=_unique([r["id"] for r in rows]), scope=_unique([r[other] for r in rows]))
+    column = "tenant_id" if table == "company_profile" else "id"          # one profile per tenant
+    return Lookup(ids=_unique([r[column] for r in rows]))
 
 
 def _key(spec: TableSpec, row: Mapping[str, Any]) -> Tuple[Any, ...]:
@@ -340,6 +372,15 @@ def _compare_rows(spec: TableSpec, rows: Sequence[Row], existing: Sequence[Mappi
             tally.conflicts.append(Issue(spec.name, _key_text(spec, row), "other_tenant"))
         else:
             tally.conflicts.append(Issue(spec.name, _key_text(spec, row), "differs", columns))
+
+
+def _compare_unique(spec: TableSpec, rows: Sequence[Row], existing: Sequence[Mapping[str, Any]],
+                    tally: _Tally) -> None:
+    columns, covered = _UNIQUE[spec.name]
+    taken = {tuple(r[c] for c in columns): _key(spec, r) for r in existing if covered(r)}
+    for row in rows:
+        if covered(row) and taken.get(tuple(row[c] for c in columns), _key(spec, row)) != _key(spec, row):
+            tally.conflicts.append(Issue(spec.name, _key_text(spec, row), "already_stored"))
 
 
 def _compare_sets(spec: TableSpec, plan: SourcePlan, existing: Sequence[Mapping[str, Any]], tally: _Tally) -> None:
@@ -385,6 +426,8 @@ def compare(plan: SourcePlan, existing: Rows) -> Comparison:
             _compare_sets(spec, plan, found, tally)
         else:
             _compare_rows(spec, plan.rows[spec.name], found, tally)
+        if spec.name in _UNIQUE:
+            _compare_unique(spec, plan.rows[spec.name], found, tally)
     return Comparison(to_insert={t: tuple(r) for t, r in tally.to_insert.items()}, identical=dict(tally.identical),
                       conflicts=tuple(tally.conflicts), warnings=tuple(tally.warnings))
 

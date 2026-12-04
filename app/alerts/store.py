@@ -1,11 +1,8 @@
-import logging
 import sqlite3
 import json
 from contextlib import contextmanager
 from app.config import get_db_path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
-
-logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -23,7 +20,8 @@ def get_connection() -> Iterator[sqlite3.Connection]:
 
 
 def ensure_alert_tables() -> None:
-    """ایجاد جداول مورد نیاز برای سیستم هشدارها در صورت عدم وجود."""
+    """Create the legacy `deadlines` table when it is missing. The recipients and the alert log belong to
+    `app.storage` (ADR 0007)."""
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("PRAGMA journal_mode=WAL;")
@@ -42,29 +40,6 @@ def ensure_alert_tables() -> None:
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           source_document_id TEXT
         );
-
-        CREATE TABLE IF NOT EXISTS alert_recipients (
-          id TEXT PRIMARY KEY,
-          channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
-          address TEXT NOT NULL,
-          active INTEGER NOT NULL DEFAULT 1,
-          UNIQUE(channel, address)
-        );
-
-        CREATE TABLE IF NOT EXISTS alert_log (
-          id TEXT PRIMARY KEY,
-          deadline_id TEXT NOT NULL,
-          due_date TEXT NOT NULL,
-          threshold_days INTEGER NOT NULL,
-          channel TEXT NOT NULL,
-          recipient TEXT NOT NULL,
-          status TEXT NOT NULL,
-          error TEXT,
-          sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_alert_sent
-          ON alert_log(deadline_id, due_date, threshold_days, channel, recipient) WHERE status = 'sent';
         """)
         # additive migration: tables created before Prep Step 3 have no `source_document_id` (stays NULL there)
         cols = {row["name"] for row in cursor.execute("PRAGMA table_info(deadlines)").fetchall()}
@@ -118,64 +93,6 @@ def get_active_deadlines() -> List[Dict[str, Any]]:
         cursor.execute("SELECT * FROM deadlines WHERE active = 1 ORDER BY due_date ASC")
         return [dict(row) for row in cursor.fetchall()]
 
-
-def add_recipient(recipient_id: str, channel: str, address: str) -> bool:
-    """ثبت گیرنده جدید هشدار (ایمیل یا پیامک)."""
-    try:
-        with get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-            INSERT INTO alert_recipients (id, channel, address, active)
-            VALUES (?, ?, ?, 1)
-            ON CONFLICT(channel, address) DO UPDATE SET active = 1;
-            """, (recipient_id, channel, address))
-            conn.commit()
-            return True
-    except Exception:
-        logger.exception("add_recipient_failed channel=%s", channel)
-        return False
-
-
-def get_active_recipients(channel: Optional[str] = None) -> List[Dict[str, Any]]:
-    """دریافت فهرست گیرندگان فعال."""
-    with get_connection() as conn:
-        cursor = conn.cursor()
-        if channel:
-            cursor.execute("SELECT * FROM alert_recipients WHERE active = 1 AND channel = ?", (channel,))
-        else:
-            cursor.execute("SELECT * FROM alert_recipients WHERE active = 1")
-        return [dict(row) for row in cursor.fetchall()]
-
-
-def is_alert_already_sent(deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str) -> bool:
-    """بررسی ارسال قبلی هشدار جهت جلوگیری از تکرار."""
-    with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT 1 FROM alert_log
-        WHERE deadline_id = ? AND due_date = ? AND threshold_days = ? AND channel = ? AND recipient = ? AND status = 'sent'
-        """, (deadline_id, due_date, threshold_days, channel, recipient))
-        return cursor.fetchone() is not None
-
-
-def log_alert_result(
-    log_id: str,
-    deadline_id: str,
-    due_date: str,
-    threshold_days: int,
-    channel: str,
-    recipient: str,
-    status: str,
-    error: Optional[str] = None
-) -> None:
-    """ثبت نتیجه ارسال در لاگ."""
-    with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO alert_log (id, deadline_id, due_date, threshold_days, channel, recipient, status, error)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (log_id, deadline_id, due_date, threshold_days, channel, recipient, status, error))
-        conn.commit()
 
 def deactivate_deadlines_for_document(source_document: Optional[str] = None, *, document_id: Optional[str] = None) -> int:
     """Deactivate every active deadline of a removed document.
@@ -231,41 +148,5 @@ def deactivate_all_deadlines() -> int:
     """Soft-delete every active deadline (active = 0). alert_log is left intact for audit."""
     with get_connection() as conn:
         cur = conn.execute("UPDATE deadlines SET active = 0 WHERE active = 1")
-        conn.commit()
-        return cur.rowcount
-
-
-
-def deactivate_recipient_by_id(recipient_id: str) -> bool:
-    """Soft-delete a single alert recipient (active = 0). Returns True if a row was deactivated."""
-    with get_connection() as conn:
-        cur = conn.execute(
-            "UPDATE alert_recipients SET active = 0 WHERE id = ? AND active = 1", (recipient_id,)
-        )
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def deactivate_recipient(address: str, channel: Optional[str] = None) -> bool:
-    """Soft-delete an alert recipient by address and optionally channel. Returns True if a row was deactivated."""
-    with get_connection() as conn:
-        if channel:
-            cur = conn.execute(
-                "UPDATE alert_recipients SET active = 0 WHERE address = ? AND channel = ? AND active = 1",
-                (address, channel),
-            )
-        else:
-            cur = conn.execute(
-                "UPDATE alert_recipients SET active = 0 WHERE address = ? AND active = 1",
-                (address,),
-            )
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def deactivate_all_recipients() -> int:
-    """Soft-delete every active alert recipient. Returns the number of deactivated rows."""
-    with get_connection() as conn:
-        cur = conn.execute("UPDATE alert_recipients SET active = 0 WHERE active = 1")
         conn.commit()
         return cur.rowcount

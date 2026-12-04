@@ -95,10 +95,10 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **LLM & Vision** | Google Gemini 3.6 Flash | Multimodal text generation, Vision OCR, and JSON schema extraction |
 | **Vector Embeddings** | Gemini Embedding 001 | 768-dimensional semantic embeddings |
 | **Vector Store** | ChromaDB | Persistent local vector store configured with Cosine similarity; a Chroma server with `CHROMA_SERVER_URL` |
-| **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, documents, results, audit trail, deadlines, jobs and users move to PostgreSQL |
+| **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1522/1522 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1736/1736 passing) |
 
 ---
 
@@ -122,9 +122,9 @@ ai-document-assistant/
 │   │   ├── notifiers.py        # Standard SMTP (SSL/TLS) and Twilio clients
 │   │   ├── run.py              # CLI entrypoint for daily scheduled scanning
 │   │   ├── scanner.py          # Pure-logic threshold classification & overdue detection
-│   │   └── store.py            # SQLite persistence for alerts and deduplication logs
+│   │   └── store.py            # Legacy SQLite deadline functions
 │   ├── database/
-│   │   └── database.py         # Relational store (conversations, messages, tenant profiles)
+│   │   └── database.py         # Legacy SQLite base tables (users, documents)
 │   ├── extraction/
 │   │   ├── calculators.py      # Whitelist deterministic calculations (ratio, sum, diff, product)
 │   │   ├── extractor.py        # Batch JSON extraction engine with provenance tracking
@@ -254,12 +254,21 @@ Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, li
 
 #### Optional: PostgreSQL backend
 Set `DATABASE_URL=postgresql://user:password@host:5432/database` (PostgreSQL 14+) for the app, the API and the
-workers; unset means SQLite. Tables are created at startup. Conversations, the company profile, alert recipients
-and the alert log stay in the SQLite file. **Selecting PostgreSQL copies nothing by itself**: before switching an
+workers; unset means SQLite. Tables are created at startup. **Selecting PostgreSQL copies nothing by itself**: before switching an
 existing install, run `python -m app.storage.migrate --dry-run`, then without the flag, following the cut-over
 procedure in `docs/adr/0005-sqlite-postgres-migration.md`; otherwise the alerts of the deadlines it already holds
 stop. See `docs/adr/0004-postgres-storage.md` (it also gives the command for the opt-in contract tests against a
 real server, verified on PostgreSQL 16).
+
+#### Tenants, alerts and upgrading an existing SQLite file
+Documents, deadlines, the company profile, chat, alert recipients and the alert log belong to a tenant
+(`docs/adr/0007-tenant-scoped-global-stores.md`). The daily alert run serves one tenant:
+`python -m app.alerts.run [--dry-run] [--tenant ID]`; without `--tenant` it is `DEFAULT_TENANT_ID`. The SMTP and
+Twilio accounts are shared by the installation.
+
+**Back up the SQLite file before the first start of this release.** It assigns the existing profile, conversations,
+recipients and alert log to tenants and keeps the replaced tables as `company_profile_legacy` and
+`alert_recipients_legacy`. An earlier release cannot use the upgraded file.
 
 The UI, the API and the worker keep a connection pool (per process, `docs/adr/0006-connection-pool-and-containers.md`):
 
@@ -398,7 +407,7 @@ tests/test_ui_theme.py::test_page_header_shows_official_slogan_and_escapes_tenan
 
 ### Current Architecture Limitations (MVP Scope)
 * **Single Shared Chroma Collection:** Vector chunks reside in a shared persistent Chroma collection filtered at query-time by session document names.
-* **Single Tenant Profile per Session:** The corporate tenant profile is stored in a single-row SQLite table intended for single-tenant or demo operation.
+* **No Authentication:** Tenant and reviewer are unauthenticated claims; the UI runs under the default tenant.
 * **Embedding Batch Size:** Large documents (>100 pages) require external chunk batching during embedding to avoid single-call payload limits.
 
 ### Planned V2 Enhancements

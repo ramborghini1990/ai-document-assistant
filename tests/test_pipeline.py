@@ -4,9 +4,8 @@ from datetime import date
 import openpyxl
 import pytest
 
-from app.alerts.dispatcher import dispatch_alerts
+from alerts_support import add_recipient, dispatch_alerts, was_sent
 from app.alerts.store import (
-    add_recipient,
     get_active_deadlines,
     upsert_deadline,
     deactivate_missing_deadlines,
@@ -97,11 +96,10 @@ def test_unconfigured_notifier_is_not_logged_as_sent(monkeypatch):
     for k in ("SMTP_HOST", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"):
         monkeypatch.delenv(k, raising=False)
     upsert_deadline("d1", "m", "s", "f", "Test", "2026-10-15", [30, 15, 7], "a.pdf", 1)
-    add_recipient("r1", "email", "a@b.it")
+    add_recipient("email", "a@b.it")
     stats = dispatch_alerts(today=date(2026, 10, 10), dry_run=False)
     assert stats["simulated"] >= 1 and stats["sent_email"] == 0 and stats["failed"] == 0
-    from app.alerts.store import is_alert_already_sent
-    assert not is_alert_already_sent("d1", "2026-10-15", 15, "email", "a@b.it")
+    assert not any(was_sent("d1", "2026-10-15", days, "email", "a@b.it") for days in (30, 15, 7))
 
 
 @pytest.mark.offline

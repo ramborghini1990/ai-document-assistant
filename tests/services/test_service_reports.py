@@ -85,6 +85,15 @@ def test_selected_fields_limit_the_module_export(ctx, two):
 @pytest.mark.offline
 def test_company_profile_is_read_from_the_database(ctx, two):
     a, b = two
-    profile.save_profile("Azienda di Prova S.r.l.")
+    profile.save_profile(ctx, "Azienda di Prova S.r.l.")
     text = _xlsx_text(build_platform_report(ctx, [a.document_id], {}, MODULE, {}).xlsx)
     assert "Azienda di Prova S.r.l." in text
+
+
+@pytest.mark.offline
+def test_a_report_embeds_only_the_callers_profile(ctx, other_tenant, two):
+    a, _ = two
+    profile.save_profile(ctx, "Azienda di casa")
+    profile.save_profile(other_tenant, "Azienda estranea")
+    text = _xlsx_text(build_platform_report(ctx, [a.document_id], {}, MODULE, {}).xlsx)
+    assert "Azienda di casa" in text and "Azienda estranea" not in text

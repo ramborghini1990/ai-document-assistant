@@ -4,13 +4,9 @@ import pytest
 from app.database.database import (
     get_db_connection,
     create_user,
-    create_document,
-    create_conversation,
-    save_message,
-    get_conversation_history,
-    get_company_profile,
-    update_company_profile
+    create_document
 )
+from app.storage.factory import build_sqlite_repositories
 
 
 @pytest.mark.offline
@@ -21,17 +17,17 @@ def test_database_lifecycle():
     doc_id = create_document(user_id=user_id, filename="doc.pdf")
     assert doc_id
 
-    conv_id = create_conversation(user_id=user_id, document_id=doc_id)
+    conversations = build_sqlite_repositories().conversations
+    conv_id = conversations.create(user_id).conversation_id
     assert conv_id
 
-    save_message(conv_id, "user", "Hello")
-    save_message(conv_id, "assistant", "World")
+    conversations.add_messages(conv_id, [("user", "Hello"), ("assistant", "World")])
 
-    history = get_conversation_history(conv_id)
+    history = conversations.list_messages(conv_id)
     assert len(history) == 2
-    assert history[0]["role"] == "user"
-    assert history[0]["content"] == "Hello"
-    assert "id" in history[0]
+    assert history[0].role == "user"
+    assert history[0].content == "Hello"
+    assert history[0].message_id
 
 
 def _document_rows():
@@ -69,10 +65,10 @@ def test_create_document_rejects_a_blank_id(bad):
 
 @pytest.mark.offline
 def test_company_profile():
-    prof = get_company_profile()
-    assert "company_name" in prof
+    profiles = build_sqlite_repositories().profiles
+    assert profiles.get() is None
 
-    update_company_profile(company_name="ACME Corp", vat_number="IT12345678901")
-    updated = get_company_profile()
-    assert updated["company_name"] == "ACME Corp"
-    assert updated["vat_number"] == "IT12345678901"
+    profiles.save(company_name="ACME Corp", vat_number="IT12345678901")
+    updated = profiles.get()
+    assert updated.company_name == "ACME Corp"
+    assert updated.vat_number == "IT12345678901"

@@ -1,16 +1,16 @@
-"""Document chat. Conversations live in installation-wide tables, so the router is default-tenant only (ADR 0002);
-a conversation belongs to the `X-Reviewer-ID` that created it and is "not found" for anyone else."""
+"""Document chat. A conversation belongs to the tenant and the `X-Reviewer-ID` that created it and is "not found"
+for anyone else."""
 from __future__ import annotations
 
 from typing import List
 
 from fastapi import APIRouter
 
-from api.deps import ActorCtx, DefaultTenantOnly
+from api.deps import ActorCtx
 from api.schemas import AnswerOut, AskIn, ConversationOut, MessageOut
 from app.services import chat as chat_service
 
-router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[DefaultTenantOnly])
+router = APIRouter(prefix="/chat", tags=["chat"])
 
 
 @router.post("/conversations", status_code=201)
@@ -21,7 +21,7 @@ def new_conversation(ctx: ActorCtx) -> ConversationOut:
 @router.get("/conversations/{conversation_id}")
 def history(conversation_id: str, ctx: ActorCtx) -> List[MessageOut]:
     chat_service.require_conversation(ctx, conversation_id)
-    return [MessageOut.model_validate(m) for m in chat_service.history(conversation_id)]
+    return [MessageOut.model_validate(m) for m in chat_service.history(ctx, conversation_id)]
 
 
 @router.post("/ask")

@@ -82,3 +82,8 @@ managed server, and load.
 ## Addendum (2026-12-03): connection pool
 The "no connection pool yet" decision and follow-up are closed by ADR 0006: long-running processes open a pool; the
 command line tools and the tests keep one connection per unit of work.
+
+## Addendum (2026-12-04): nothing stays on SQLite
+"What stays on SQLite in PostgreSQL mode" and the default-tenant dispatch rules are superseded by ADR 0007: the five
+tables have PostgreSQL repositories, PostgreSQL mode writes no SQLite file, and every tenant is dispatched to its own
+recipients. The dispatcher no longer has a legacy default source at all.

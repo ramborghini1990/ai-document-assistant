@@ -17,9 +17,9 @@ functions, and nothing above this layer touches a repository, the vector index o
   A record without `source_document_id` is rejected, never stamped by guess.
 - Review saves write the audit events first, then the result (a crash may over-report an edit, never lose one).
 - Worker threads call only `extract_fn`; every repository write happens on the calling thread.
-- Still global (no tenant): the alert recipients, the alert log, the company profile and conversations (SQLite even in
-  PostgreSQL mode, ADR 0004). The deadlines to dispatch are read through `repos.deadlines.list_active`, and only the
-  default tenant may be dispatched to those recipients (`DispatchBlocked` otherwise).
+- Alerts (ADR 0007): deadlines, recipients and the alert log of one dispatch all come from `ctx.repos` in
+  `ctx.tenant_id`; never mix tenants. SMTP / Twilio settings are installation-wide. A conversation is "not found" for
+  another tenant or user.
 - Jobs (ADR 0003, `jobs.py`): a `submit_*` validates everything (queue, reviewer, live documents, route) before it creates
   the row, stages the bytes and enqueues; a refused request leaves no row and no staged file, but a staging or enqueue
   failure after the row exists leaves a `failed` row (`staging_failed`, propagated as a 500; `queue_unavailable`, a 503)

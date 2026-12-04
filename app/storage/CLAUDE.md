@@ -3,7 +3,8 @@
 Loaded when Claude reads or edits files in this folder.
 
 - Repositories are the only place SQL for documents, pages, extraction results, review events, deadlines,
-  background jobs and users lives. Protocols are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
+  background jobs, users, company profiles, conversations, messages, alert recipients and the alert log lives. Protocols
+  are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
   (ADR 0004); `factory.build_repositories()` picks the set from `DATABASE_URL`.
 - Two backends, one behaviour: validate in `prepare.py`, map rows in `rows.py` (never a private copy), and add every
   behaviour to `tests/storage_contract/`. A new Protocol method needs a row in `CALLS` there.
@@ -38,7 +39,8 @@ Loaded when Claude reads or edits files in this folder.
 - New table or column: additive only, in both `schema.py` (`ensure_storage_tables`) and `pg_schema.py`
   (`CREATE TABLE IF NOT EXISTS` does not add a column to an existing table), with tests in
   `tests/test_storage_schema.py` and `tests/test_storage_pg_schema.py`. Tests use the `isolated_database` fixture, never `assistant.db`.
-- One approved exception to "additive only" (SQLite): a pre-repository `document_pages` table is renamed to
-  `document_pages_legacy` and copied into the current one (`schema.py`, tests in `tests/test_storage_legacy_pages.py`).
-  The legacy table has no `tenant_id` and is never read by a repository. Rows of removed documents are deleted from
-  it, during the upgrade and by `mark_removed` (ADR 0001, addendum 2026-12-03).
+- Approved exceptions to "additive only" (SQLite) rename an old table to `<name>_legacy` and copy it into the current
+  one in one transaction: `document_pages` (`schema.py`, `tests/test_storage_legacy_pages.py`), `company_profile` and
+  `alert_recipients` (`schema_upgrades.py`, `tests/test_storage_global_upgrade.py`, ADR 0007). A legacy table has no
+  `tenant_id` and is never read by a repository. Rows of removed documents are deleted from `document_pages_legacy`,
+  during the upgrade and by `mark_removed` (ADR 0001, addendum 2026-12-03). Another rebuild needs the user's go.

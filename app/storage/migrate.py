@@ -126,7 +126,7 @@ def _log_report(report: MigrationReport) -> None:
     for (tenant, table), count in sorted(per_tenant.items()):
         logger.info("migration_tenant tenant=%s table=%s rows=%d", tenant, table, count)
     if plan.users_without_activity:
-        logger.info("migration_users_without_documents_or_jobs count=%d assigned_tenant=%s",
+        logger.info("migration_users_without_activity count=%d assigned_tenant=%s",
                     plan.users_without_activity, get_default_tenant_id())
     if plan.active_jobs:
         logger.warning("migration_active_jobs count=%d: queued or running jobs are copied unchanged and will be failed "

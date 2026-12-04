@@ -42,9 +42,9 @@ def test_the_session_keeps_only_ids_and_ui_choices():
 
 @pytest.mark.offline
 def test_the_company_profile_saved_earlier_is_loaded_at_start():
-    from app.services.profile import save_profile
+    from app.storage.factory import build_sqlite_repositories
 
-    save_profile("Azienda Persistita S.r.l.")
+    build_sqlite_repositories().profiles.save("Azienda Persistita S.r.l.")
     at = AppTest.from_file(str(APP), default_timeout=60)
     at.run()
     assert "Azienda Persistita S.r.l." in " ".join(str(m.value) for m in at.sidebar.markdown)

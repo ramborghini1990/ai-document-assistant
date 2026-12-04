@@ -1,10 +1,13 @@
 import io
+import os
+import tempfile
 from app.ai.gemini import generate_answer
 from app.ai.prompts import build_rag_prompt
 from app.rag.chunker import split_text_into_chunks
 from app.rag.loader import extract_text_from_pdf
 from app.rag.retriever import retrieve_relevant_chunks
-from app.database.database import init_db, get_conversation_history
+from app.services.bootstrap import ensure_schema
+from app.storage.factory import build_repositories
 
 
 def test_empty_prompt_validation():
@@ -42,9 +45,17 @@ def test_retriever_empty_query():
 
 
 def test_database_empty_history():
-    """تست بازخوانی تاریخچه برای شناسه مکالمه‌ای که وجود ندارد."""
-    init_db()
-    history = get_conversation_history("non-existent-uuid")
+    """Reading the history of a conversation that does not exist, on a temporary database."""
+    # ensure_schema() upgrades older SQLite layouts in place: never run it against the working database
+    saved = {name: os.environ.pop(name, None) for name in ("ASSISTANT_DB_PATH", "DATABASE_URL")}
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            os.environ["ASSISTANT_DB_PATH"] = os.path.join(folder, "edge_cases.db")
+            ensure_schema()
+            history = build_repositories().conversations.list_messages("non-existent-uuid")
+    finally:
+        os.environ.pop("ASSISTANT_DB_PATH", None)
+        os.environ.update({name: value for name, value in saved.items() if value is not None})
     assert history == []
     print("[PASS] Database returns empty list for non-existent conversation history.")
 

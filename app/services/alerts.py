@@ -1,28 +1,25 @@
 """Alert recipients, channel status and dispatch (replaces the Avvisi page logic of the Streamlit module).
 
-The deadlines are read through `repos.deadlines.list_active`, so they come from the selected backend (ADR 0004).
-The recipients and the alert log are still installation-wide SQLite tables (no `tenant_id`, ADR 0001 follow-ups):
-only the default tenant's deadlines may be dispatched to them. Principle 5 stays in the dispatcher: an unconfigured
-channel is counted as simulated and never logs `sent`.
+Deadlines, recipients and the alert log are those of `ctx.tenant_id`, read through the repositories of the selected
+backend (ADR 0007): one tenant's deadlines are never sent to another's recipients. The SMTP and SMS accounts belong to
+the installation. Principle 5 stays in the dispatcher: an unconfigured channel is counted as simulated and never logs
+`sent`.
 """
 from __future__ import annotations
 
-import uuid
-from typing import Any, Dict, List, Tuple
+import logging
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.alerts.dispatcher import DispatchReadiness, check_dispatch_readiness, dispatch_alerts
 from app.alerts.notifiers import SmtpEmailNotifier, TwilioSmsNotifier
-from app.alerts.store import add_recipient as store_add_recipient
-from app.alerts.store import deactivate_all_recipients, deactivate_recipient_by_id, get_active_recipients
 from app.services.context import ServiceContext
 from app.services.errors import DispatchBlocked, InvalidRecipient
-from app.services.identity import is_default_tenant
 from app.services.results import ChannelStatus, DispatchResult
+
+logger = logging.getLogger(__name__)
 
 CHANNELS = ("email", "sms")
 MIN_PHONE_CHARS = 8
-OTHER_TENANT_BLOCKER = ("Gli avvisi sono disponibili solo per il tenant predefinito: destinatari e registro degli "
-                        "invii sono comuni a tutta l'installazione.")
 
 __all__ = ["DispatchReadiness", "add_recipient", "clear_recipients", "list_recipients", "notifier_status",
            "readiness", "remove_recipient", "scheduled_dispatch", "send_alerts", "simulate_dispatch",
@@ -30,13 +27,26 @@ __all__ = ["DispatchReadiness", "add_recipient", "clear_recipients", "list_recip
 
 
 def _active_deadlines(ctx: ServiceContext) -> List[Dict[str, Any]]:
-    """The tenant's active deadlines in the shape the scanner reads. Raises `DispatchBlocked` for any tenant but the
-    default one, whose deadlines alone belong with the installation's recipients."""
-    if not is_default_tenant(ctx):
-        raise DispatchBlocked((OTHER_TENANT_BLOCKER,))
+    """The tenant's active deadlines in the shape the scanner reads."""
     return [{"id": d.deadline_id, "module_id": d.module_id, "description": d.description, "due_date": d.due_date,
              "thresholds": list(d.thresholds), "source_document": d.source_document, "source_page": d.source_page}
             for d in ctx.repos.deadlines.list_active(tenant_id=ctx.tenant_id)]
+
+
+class _TenantLedger:
+    """The context's alert log behind the dispatcher's `AlertLedger`."""
+
+    def __init__(self, ctx: ServiceContext) -> None:
+        self._ctx = ctx
+
+    def was_sent(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str) -> bool:
+        return self._ctx.repos.alert_log.was_sent(deadline_id, due_date, threshold_days, channel, recipient,
+                                                  tenant_id=self._ctx.tenant_id)
+
+    def record(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str, status: str,
+               error: Optional[str] = None) -> None:
+        self._ctx.repos.alert_log.record(deadline_id, due_date, threshold_days, channel, recipient, status,
+                                         error=error, tenant_id=self._ctx.tenant_id)
 
 
 def notifier_status() -> Tuple[ChannelStatus, ChannelStatus]:
@@ -46,51 +56,62 @@ def notifier_status() -> Tuple[ChannelStatus, ChannelStatus]:
             ChannelStatus("SMS", sms.configured, tuple(sms.missing_settings())))
 
 
-def add_recipient(channel: str, address: str) -> None:
-    """Register (or reactivate) a recipient. An email needs an `@` and a `.`; a phone number at least 8 characters.
-    Raises `InvalidRecipient` and stores nothing otherwise."""
+def add_recipient(ctx: ServiceContext, channel: str, address: str) -> None:
+    """Register (or reactivate) a recipient of the tenant. An email needs an `@` and a `.`; a phone number at least 8
+    characters. Raises `InvalidRecipient` and stores nothing otherwise."""
     clean = address.strip()
     if channel not in CHANNELS:
         raise InvalidRecipient(f"Canale non supportato: {channel}")
     valid = ("@" in clean and "." in clean) if channel == "email" else len(clean) >= MIN_PHONE_CHARS
     if not clean or not valid:
         raise InvalidRecipient("Inserisci un indirizzo email o un numero di telefono valido.")
-    if not store_add_recipient(str(uuid.uuid4()), channel, clean):
-        raise InvalidRecipient("Impossibile salvare il destinatario.")
+    try:
+        ctx.repos.recipients.add(channel, clean, tenant_id=ctx.tenant_id)
+    except Exception:  # noqa: BLE001 - a locked or unreachable store; the address is never logged
+        logger.exception("add_recipient_failed channel=%s", channel)
+        raise InvalidRecipient("Impossibile salvare il destinatario.") from None
 
 
-def list_recipients() -> List[Dict[str, Any]]:
-    return get_active_recipients()
+def list_recipients(ctx: ServiceContext) -> List[Dict[str, Any]]:
+    """The tenant's active recipients: `id`, `channel`, `address`."""
+    return [{"id": r.recipient_id, "channel": r.channel, "address": r.address}
+            for r in ctx.repos.recipients.list_active(tenant_id=ctx.tenant_id)]
 
 
-def remove_recipient(recipient_id: str) -> bool:
-    return deactivate_recipient_by_id(recipient_id)
+def remove_recipient(ctx: ServiceContext, recipient_id: str) -> bool:
+    if not recipient_id.strip():
+        return False
+    return ctx.repos.recipients.deactivate(recipient_id, tenant_id=ctx.tenant_id)
 
 
-def clear_recipients() -> int:
-    return deactivate_all_recipients()
+def clear_recipients(ctx: ServiceContext) -> int:
+    return ctx.repos.recipients.deactivate_all(tenant_id=ctx.tenant_id)
 
 
 def readiness(ctx: ServiceContext) -> DispatchReadiness:
     """Why a real dispatch would (not) send anything. Sends and writes nothing."""
-    return check_dispatch_readiness(today=ctx.today(), deadlines=_active_deadlines(ctx))
+    return check_dispatch_readiness(today=ctx.today(), deadlines=_active_deadlines(ctx),
+                                    recipients=list_recipients(ctx), ledger=_TenantLedger(ctx))
 
 
 def simulate_dispatch(ctx: ServiceContext) -> DispatchResult:
     """Dry run: counts what would go out, sends nothing, writes nothing to the alert log."""
-    stats = dispatch_alerts(today=ctx.today(), dry_run=True, deadlines=_active_deadlines(ctx))
+    stats = dispatch_alerts(today=ctx.today(), dry_run=True, deadlines=_active_deadlines(ctx),
+                            recipients=list_recipients(ctx), ledger=_TenantLedger(ctx))
     return DispatchResult(stats=stats, errors=(), dry_run=True)
 
 
 def send_alerts(ctx: ServiceContext) -> DispatchResult:
     """Real dispatch. Raises `DispatchBlocked` (with the reasons) instead of sending when the readiness check reports
     blockers; send failures come back as messages in `errors`."""
-    rows = _active_deadlines(ctx)                       # read once: the check and the send see the same deadlines
-    ready = check_dispatch_readiness(today=ctx.today(), deadlines=rows)
+    rows = _active_deadlines(ctx)                       # read once: the check and the send see the same inputs
+    recipients, ledger = list_recipients(ctx), _TenantLedger(ctx)
+    ready = check_dispatch_readiness(today=ctx.today(), deadlines=rows, recipients=recipients, ledger=ledger)
     if not ready.can_send:
         raise DispatchBlocked(ready.blockers)
     errors: List[str] = []
-    stats = dispatch_alerts(today=ctx.today(), dry_run=False, errors=errors, deadlines=rows)
+    stats = dispatch_alerts(today=ctx.today(), dry_run=False, errors=errors, deadlines=rows, recipients=recipients,
+                            ledger=ledger)
     return DispatchResult(stats=stats, errors=tuple(errors), dry_run=False)
 
 
@@ -101,4 +122,5 @@ def skipped_deadline_count(ctx: ServiceContext) -> int:
 
 def scheduled_dispatch(ctx: ServiceContext, *, dry_run: bool) -> Dict[str, int]:
     """The daily unattended run (alerts CLI): no readiness gate, so "nothing to send" is a normal result."""
-    return dispatch_alerts(today=ctx.today(), dry_run=dry_run, deadlines=_active_deadlines(ctx))
+    return dispatch_alerts(today=ctx.today(), dry_run=dry_run, deadlines=_active_deadlines(ctx),
+                           recipients=list_recipients(ctx), ledger=_TenantLedger(ctx))

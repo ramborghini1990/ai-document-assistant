@@ -85,7 +85,7 @@ def test_chat_answers_from_the_workspace_documents(app, ctx, fakes):
     app.chat_input[0].set_value("Di cosa parla il documento?").run()
     assert not app.exception, [e.value for e in app.exception]
     assert len(fakes.answers.prompts) == 1 and "alfa" in fakes.answers.prompts[0]
-    assert [m["role"] for m in chat.history(app.session_state["conversation_id"])] == ["user", "assistant"]
+    assert [m["role"] for m in chat.history(ctx, app.session_state["conversation_id"])] == ["user", "assistant"]
 
 
 @pytest.mark.offline

@@ -144,6 +144,9 @@ INVALID = [
     lambda r: r.jobs.fail_if_stale("j", status=JobStatus.FAILED, older_than_seconds=1, error_code="c",
                                    error_message="m"),
     lambda r: r.users.ensure(" "), lambda r: r.jobs.get("j", tenant_id=" "),
+    lambda r: r.recipients.add("fax", "a@b.it"), lambda r: r.recipients.deactivate(""),
+    lambda r: r.alert_log.record("d", "2027-01-31", "7", "email", "a@b.it", "sent"),
+    lambda r: r.alert_log.was_sent("", "2027-01-31", 7, "email", "a@b.it"),
 ]
 
 
@@ -197,13 +200,27 @@ def test_a_skipped_deadline_upsert_is_a_conflict_in_one_statement():
 
 
 @pytest.mark.offline
+def test_a_skipped_sent_entry_is_refused_in_one_statement():
+    from app.storage.errors import AlertAlreadySent
+
+    session = Session(Cursor(one=None))
+    with pytest.raises(AlertAlreadySent):
+        _repos(session).alert_log.record("d", "2027-01-31", 7, "email", "a@b.it", "sent", tenant_id="t")
+    ((sql, _),) = session.statements
+    assert "ON CONFLICT (tenant_id, deadline_id, due_date, threshold_days, channel, recipient)" in sql
+    assert "WHERE status = 'sent' DO NOTHING RETURNING id" in sql
+
+
+@pytest.mark.offline
 def test_an_empty_deactivation_scope_issues_no_statement():
     assert build_postgres_repositories(connect=_never).deadlines.deactivate_missing(["k"], []) == 0
 
 
 # ----------------------------------------------------------------------------- contract shape and selection
 PAIRS = {"DocumentRepository": "documents", "ExtractionRepository": "extractions", "ReviewRepository": "reviews",
-         "DeadlineRepository": "deadlines", "JobRepository": "jobs", "UserDirectory": "users"}
+         "DeadlineRepository": "deadlines", "JobRepository": "jobs", "UserDirectory": "users",
+         "ProfileRepository": "profiles", "ConversationRepository": "conversations",
+         "RecipientRepository": "recipients", "AlertLogRepository": "alert_log"}
 
 
 def _methods(cls):

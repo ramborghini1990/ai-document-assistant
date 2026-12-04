@@ -41,16 +41,27 @@ def test_kpis_are_tenant_scoped_and_use_the_injected_today(ctx, other_tenant):
     assert dashboard_kpis(other_tenant).active == 1
 
 
-@pytest.mark.offline
-def test_profile_loads_persisted_values_after_restart():
-    assert profile.load_profile() == {"company_name": "", "vat_number": "", "address": "", "rsga_name": "",
-                                      "technical_director": ""}
-    profile.save_profile("inambiente S.r.l.", "IT123", "Via Roma 1", "Anna Bianchi", "Luca Verdi")
-    assert profile.load_profile()["company_name"] == "inambiente S.r.l."      # a fresh session reads it back
+BLANK = {"company_name": "", "vat_number": "", "address": "", "rsga_name": "", "technical_director": ""}
 
 
 @pytest.mark.offline
-def test_profile_save_trims_values_and_returns_only_the_report_keys():
-    saved = profile.save_profile("  Acme  ", " 123 ", "  via x ", " ", "  dir ")
+def test_profile_loads_persisted_values_after_restart(ctx):
+    assert profile.load_profile(ctx) == BLANK
+    profile.save_profile(ctx, "inambiente S.r.l.", "IT123", "Via Roma 1", "Anna Bianchi", "Luca Verdi")
+    assert profile.load_profile(ctx)["company_name"] == "inambiente S.r.l."      # a fresh session reads it back
+
+
+@pytest.mark.offline
+def test_profile_save_trims_values_and_returns_only_the_report_keys(ctx):
+    saved = profile.save_profile(ctx, "  Acme  ", " 123 ", "  via x ", " ", "  dir ")
     assert saved == {"company_name": "Acme", "vat_number": "123", "address": "via x", "rsga_name": "",
                      "technical_director": "dir"}
+
+
+@pytest.mark.offline
+def test_a_tenant_without_a_profile_gets_blanks_not_the_defaults(ctx, other_tenant):
+    profile.save_profile(ctx, "Azienda di casa")
+    assert profile.load_profile(other_tenant) == BLANK
+    profile.save_profile(other_tenant, "Altra azienda")
+    assert profile.load_profile(ctx)["company_name"] == "Azienda di casa"
+    assert profile.load_profile(other_tenant)["company_name"] == "Altra azienda"

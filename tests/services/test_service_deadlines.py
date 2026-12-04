@@ -2,7 +2,7 @@
 old UI module). Every write goes through `repos.deadlines`: rows written by the legacy writers have no tenant."""
 import pytest
 
-from app.alerts.store import log_alert_result
+from alerts_support import log_alert
 from app.domain.models import ExtractionResult
 from app.services.deadlines import clear_registry, sync_deadlines
 from app.services.extraction import run_manual_extraction
@@ -81,7 +81,7 @@ def test_clearing_the_registry_is_tenant_scoped_and_keeps_the_alert_log(ctx, oth
     a = _prepare(ctx, upload, "a.pdf", "alfa", "2027-01-31", fakes)
     sync_deadlines(ctx, [a.document_id])
     other_tenant.repos.deadlines.upsert("theirs", "m", "s", "f", "x", "2027-02-02", [30], tenant_id="tenant-b")
-    log_alert_result("log-1", "theirs", "2027-02-02", 30, "email", "x@y.it", "sent")
+    log_alert("theirs", "2027-02-02", 30, "email", "x@y.it", "sent", tenant_id="tenant-b")
     assert clear_registry(ctx) == 1
     assert _active(ctx) == {} and len(other_tenant.repos.deadlines.list_active(tenant_id="tenant-b")) == 1
     with connection() as conn:

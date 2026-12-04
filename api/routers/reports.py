@@ -1,5 +1,4 @@
-"""Excel and Word exports. Both embed the installation-wide company profile, so they are default-tenant only until the
-profile is tenant-scoped (ADR 0002)."""
+"""Excel and Word exports, built from the tenant's stored records and company profile."""
 from __future__ import annotations
 
 import re
@@ -7,12 +6,12 @@ from typing import Dict, Mapping, Optional, Tuple
 
 from fastapi import APIRouter, Response
 
-from api.deps import Ctx, DefaultTenantOnly
+from api.deps import Ctx
 from api.schemas import ModuleReportIn, PlatformReportIn, ReportFormat
 from app.services import catalog, ingestion
 from app.services import reports as reports_service
 
-router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[DefaultTenantOnly])
+router = APIRouter(prefix="/reports", tags=["reports"])
 
 MEDIA_TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

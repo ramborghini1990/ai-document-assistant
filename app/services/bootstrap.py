@@ -32,13 +32,12 @@ def _ensure_postgres_once(url: str) -> None:
 
 
 def ensure_schema() -> None:
-    """Idempotent. The SQLite file always holds the installation-wide legacy tables (conversations, messages, company
-    profile, alert recipients, alert log). The repositories live in the backend `DATABASE_URL` selects: SQLite (this
-    also stamps rows written by the legacy writers with the default tenant) or PostgreSQL."""
-    init_db()
-    ensure_alert_tables()
+    """Idempotent. Prepares the backend `DATABASE_URL` selects: SQLite (the legacy base tables, then the storage tables,
+    which also upgrades older layouts and stamps rows without a tenant) or PostgreSQL, which writes no SQLite file."""
     url = get_database_url()
     if url is None:
+        init_db()
+        ensure_alert_tables()
         ensure_storage_tables()
     else:
         _ensure_postgres_once(url)

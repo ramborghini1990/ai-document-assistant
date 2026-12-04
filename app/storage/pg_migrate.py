@@ -1,15 +1,15 @@
 """SQLite -> PostgreSQL migration, target side (ADR 0005).
 
 Add-only: reads and plain inserts inside the caller's transaction, one literal statement per table. `seq` is left to
-the identity column, so insertion order is the source `rowid` order. Page text is converted to and from `BYTEA` here
-and nowhere else in the migration.
+the identity column, so insertion order is the source `rowid` order. The `BYTEA_COLUMNS` (page text, message content)
+are converted here and nowhere else in the migration.
 """
 from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Set, Tuple
 
 from app.storage.errors import MigrationRolledBack
-from app.storage.migration_plan import SPECS, TABLES, Lookup, Row
+from app.storage.migration_plan import BYTEA_COLUMNS, SPECS, TABLES, Lookup, Row
 from app.storage.pg_connection import PgSession
 
 _LOCK_KEY = 4_071_202_613                                    # one migration at a time (the schema setup has its own)
@@ -39,6 +39,18 @@ INSERTS: Mapping[str, str] = {
             "result_json, error_code, error_message, created_at, started_at, heartbeat_at, finished_at) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "company_profile": "INSERT INTO company_profile (tenant_id, company_name, vat_number, address, rsga_name, "
+                       "technical_director, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                       "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "conversations": "INSERT INTO conversations (id, tenant_id, user_id, document_id, created_at) "
+                     "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "messages": "INSERT INTO messages (id, tenant_id, conversation_id, role, content_utf8, created_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "alert_recipients": "INSERT INTO alert_recipients (id, tenant_id, channel, address, active) "
+                        "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "alert_log": "INSERT INTO alert_log (id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, "
+                 "status, error, sent_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                 "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
 }
 
 # table -> (statement, the `Lookup` fields that are its parameters)
@@ -62,13 +74,25 @@ _SELECTS: Mapping[str, Tuple[str, Tuple[str, ...]]] = {
     "jobs": ("SELECT id, tenant_id, kind, status, requested_by, params_json, progress_done, progress_total, "
              "result_json, error_code, error_message, created_at, started_at, heartbeat_at, finished_at FROM jobs "
              "WHERE id = ANY(%s::text[])", ("ids",)),
+    "company_profile": ("SELECT tenant_id, company_name, vat_number, address, rsga_name, technical_director, "
+                        "updated_at FROM company_profile WHERE tenant_id = ANY(%s::text[])", ("ids",)),
+    "conversations": ("SELECT id, tenant_id, user_id, document_id, created_at FROM conversations "
+                      "WHERE id = ANY(%s::text[])", ("ids",)),
+    "messages": ("SELECT id, tenant_id, conversation_id, role, content_utf8, created_at FROM messages "
+                 "WHERE id = ANY(%s::text[])", ("ids",)),
+    "alert_recipients": ("SELECT id, tenant_id, channel, address, active FROM alert_recipients "
+                         "WHERE id = ANY(%s::text[]) OR tenant_id = ANY(%s::text[])", ("ids", "scope")),
+    "alert_log": ("SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, error, "
+                  "sent_at FROM alert_log WHERE id = ANY(%s::text[]) OR deadline_id = ANY(%s::text[])",
+                  ("ids", "scope")),
 }
 
 
 def _portable(table: str, stored: Mapping[str, Any]) -> Row:
     row = dict(stored)
-    if table == "document_pages":
-        row["text"] = bytes(row.pop("text_utf8")).decode("utf-8")
+    if table in BYTEA_COLUMNS:
+        name, column = BYTEA_COLUMNS[table]
+        row[name] = bytes(row.pop(column)).decode("utf-8")
     return row
 
 
@@ -95,7 +119,8 @@ class PostgresMigrationTarget:
 
     def fetch(self, table: str, wanted: Lookup) -> List[Row]:
         query, names = _SELECTS[table]
-        values: Dict[str, List[str]] = {"ids": list(wanted.ids), "document_ids": list(wanted.document_ids)}
+        values: Dict[str, List[str]] = {
+            "ids": list(wanted.ids), "document_ids": list(wanted.document_ids), "scope": list(wanted.scope)}
         if not any(values[n] for n in names):
             return []
         found = self._db.execute(query, [values[n] for n in names]).fetchall()
@@ -103,8 +128,9 @@ class PostgresMigrationTarget:
 
     def insert(self, table: str, row: Mapping[str, Any]) -> None:
         values = [row[c.name] for c in SPECS[table].columns]
-        if table == "document_pages":
-            values = [v.encode("utf-8") if c.name == "text" else v for c, v in zip(SPECS[table].columns, values)]
+        if table in BYTEA_COLUMNS:
+            encoded = BYTEA_COLUMNS[table][0]
+            values = [v.encode("utf-8") if c.name == encoded else v for c, v in zip(SPECS[table].columns, values)]
         if self._db.execute(INSERTS[table], values).fetchone() is None:
             # someone else wrote the row after it was compared: the whole migration rolls back
             raise MigrationRolledBack(f"a row of '{table}' appeared in the target during the migration: stop every "

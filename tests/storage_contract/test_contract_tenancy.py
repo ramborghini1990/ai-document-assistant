@@ -12,7 +12,10 @@ from contract_support import edit, result
 
 REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protocols.ExtractionRepository,
                 "reviews": protocols.ReviewRepository, "deadlines": protocols.DeadlineRepository,
-                "jobs": protocols.JobRepository, "users": protocols.UserDirectory}
+                "jobs": protocols.JobRepository, "users": protocols.UserDirectory,
+                "profiles": protocols.ProfileRepository, "conversations": protocols.ConversationRepository,
+                "recipients": protocols.RecipientRepository, "alert_log": protocols.AlertLogRepository}
+SENT = ("2027-01-31", 30, "email", "a@b.it")          # the logged key of the seeded deadline
 
 
 def _upsert(r, s, t):
@@ -23,6 +26,11 @@ def _upsert(r, s, t):
 def _foreign_add(r, s, t):
     r.users.ensure(s.user, tenant_id=t)              # the user may exist here too; the document id is still taken
     return r.documents.add(s.user, "altro.pdf", document_id=s.doc, tenant_id=t)
+
+
+def _foreign_conversation(r, s, t):
+    r.users.ensure(s.user, tenant_id=t)              # the user may exist here too; the result is this tenant's own row
+    return r.conversations.create(s.user, tenant_id=t)
 
 
 def _stale(r, s, t):
@@ -65,6 +73,23 @@ CALLS = {
     "jobs.mark_succeeded": (lambda r, s, t: r.jobs.mark_succeeded(s.job, {}, tenant_id=t), False),
     "jobs.mark_failed": (lambda r, s, t: r.jobs.mark_failed(s.job, "c", "m", tenant_id=t), False),
     "jobs.fail_if_stale": (_stale, False),
+    # writing "the profile" as another tenant creates that tenant's own row and leaves this one unchanged
+    "profiles.get": (lambda r, s, t: r.profiles.get(tenant_id=t), None),
+    "profiles.save": (lambda r, s, t: r.profiles.save("Altra", tenant_id=t), lambda got: got.tenant_id == "b"
+                      and got.company_name == "Altra"),
+    "conversations.create": (_foreign_conversation, lambda got: got.tenant_id == "b"),
+    "conversations.get": (lambda r, s, t: r.conversations.get(s.conversation, tenant_id=t), None),
+    "conversations.add_messages": (
+        lambda r, s, t: r.conversations.add_messages(s.conversation, [("user", "x")], tenant_id=t), NotFound),
+    "conversations.list_messages": (lambda r, s, t: r.conversations.list_messages(s.conversation, tenant_id=t), []),
+    "recipients.add": (lambda r, s, t: r.recipients.add("email", "a@b.it", tenant_id=t),
+                       lambda got: got.tenant_id == "b"),
+    "recipients.list_active": (lambda r, s, t: r.recipients.list_active(tenant_id=t), []),
+    "recipients.deactivate": (lambda r, s, t: r.recipients.deactivate(s.recipient, tenant_id=t), False),
+    "recipients.deactivate_all": (lambda r, s, t: r.recipients.deactivate_all(tenant_id=t), 0),
+    "alert_log.was_sent": (lambda r, s, t: r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=t), False),
+    # a failed attempt: a second `sent` of the same key would be refused
+    "alert_log.record": (lambda r, s, t: r.alert_log.record(s.deadline_id, *SENT, "failed", tenant_id=t), None),
 }
 
 
@@ -77,14 +102,22 @@ def _seed(backend, tenant):
     r.reviews.record_edits(doc, [edit()], reviewer_id="rev", tenant_id=tenant)
     r.deadlines.upsert(f"dl-{doc}", "m", "s", "f", "d", "2027-01-31", [30], source_document_id=doc, tenant_id=tenant)
     job = r.jobs.create("kind", "rev", {}, tenant_id=tenant).job_id
-    return SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job)
+    r.profiles.save("Azienda", tenant_id=tenant)
+    conversation = r.conversations.create(user, tenant_id=tenant).conversation_id
+    r.conversations.add_messages(conversation, [("user", "domanda")], tenant_id=tenant)
+    recipient = r.recipients.add("email", "a@b.it", tenant_id=tenant).recipient_id
+    r.alert_log.record(f"dl-{doc}", *SENT, "sent", tenant_id=tenant)
+    return SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job, conversation=conversation,
+                           recipient=recipient)
 
 
 def _snapshot(backend, s, tenant):
     r = backend.repos
     return (r.documents.get(s.doc, tenant_id=tenant), r.documents.get_pages(s.doc, tenant_id=tenant),
             r.extractions.load_result(s.doc, "schema_x", tenant_id=tenant), r.reviews.list_events(s.doc, tenant_id=tenant),
-            r.deadlines.list_active(tenant_id=tenant), r.jobs.get(s.job, tenant_id=tenant))
+            r.deadlines.list_active(tenant_id=tenant), r.jobs.get(s.job, tenant_id=tenant), r.profiles.get(tenant_id=tenant),
+            r.conversations.list_messages(s.conversation, tenant_id=tenant), r.recipients.list_active(tenant_id=tenant),
+            r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=tenant))
 
 
 @pytest.mark.offline
@@ -113,11 +146,12 @@ def test_none_tenant_resolves_to_the_default_tenant_on_every_method(backend, met
         assert backend.repos.documents.add(s.user, "n.pdf").tenant_id == "casa"
         return
     got = call(backend.repos, s, None)
-    if method in ("documents.get", "extractions.load_result", "jobs.get"):
+    if method in ("documents.get", "extractions.load_result", "jobs.get", "profiles.get", "conversations.get"):
         assert got is not None
-    if method.endswith(("list_documents", "get_pages", "list_schemas", "list_events", "list_active", "list_jobs")):
+    if method.endswith(("list_documents", "get_pages", "list_schemas", "list_events", "list_active", "list_jobs",
+                        "list_messages")):
         assert got
-    if method in ("jobs.claim_running", "jobs.mark_failed"):
+    if method in ("jobs.claim_running", "jobs.mark_failed", "alert_log.was_sent", "recipients.deactivate"):
         assert got is True
 
 

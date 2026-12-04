@@ -2,14 +2,9 @@ import pytest
 from datetime import date
 from app.alerts.scanner import scan_deadlines, classify, OVERDUE
 from app.alerts.deadlines import extract_deadlines_from_records
-from app.alerts.store import (
-    upsert_deadline,
-    add_recipient,
-    get_active_deadlines,
-    is_alert_already_sent,
-    log_alert_result
-)
-from app.alerts.dispatcher import dispatch_alerts
+from app.alerts.store import get_active_deadlines, upsert_deadline
+from app.storage.factory import build_sqlite_repositories
+from alerts_support import add_recipient, dispatch_alerts, log_alert, was_sent
 
 
 @pytest.mark.offline
@@ -32,15 +27,15 @@ def test_alert_engine_full():
     d = dls[0]
 
     upsert_deadline(d["id"], d["module_id"], d["schema_name"], d["field_name"], d["description"], d["due_date"], d["thresholds"], d["source_document"], d["source_page"])
-    add_recipient("r1", "email", "auditor@effeemme.it")
-    add_recipient("r2", "sms", "+393331234567")
+    add_recipient("email", "auditor@effeemme.it")
+    add_recipient("sms", "+393331234567")
 
     res = dispatch_alerts(today=date(2026, 10, 1), dry_run=True)
     assert res["sent_email"] >= 1
     assert res["sent_sms"] >= 1
 
-    log_alert_result("log1", d["id"], d["due_date"], 15, "email", "auditor@effeemme.it", "sent")
-    assert is_alert_already_sent(d["id"], d["due_date"], 15, "email", "auditor@effeemme.it") is True
+    log_alert(d["id"], d["due_date"], 15, "email", "auditor@effeemme.it", "sent")
+    assert was_sent(d["id"], d["due_date"], 15, "email", "auditor@effeemme.it") is True
 
 
 @pytest.mark.offline
@@ -64,7 +59,7 @@ def test_dispatch_alerts_configured_mock(monkeypatch):
     monkeypatch.setattr(SmtpEmailNotifier, "send", lambda self, to, sub, body: None)
 
     upsert_deadline("d_mock", "m1", "s1", "f1", "Test Mock", "2026-10-15", [30, 15, 7], "doc.pdf", 1)
-    add_recipient("r_mock", "email", "audit_test@company.it")
+    add_recipient("email", "audit_test@company.it")
 
     stats = dispatch_alerts(today=date(2026, 10, 10), dry_run=False)
     assert stats["sent_email"] >= 1
@@ -88,36 +83,24 @@ def test_deactivate_all_deadlines_clears_registry():
 
 @pytest.mark.offline
 def test_recipient_deactivation_and_reactivation():
-    from app.alerts.store import (
-        get_active_recipients,
-        deactivate_recipient_by_id,
-        deactivate_recipient,
-        deactivate_all_recipients,
-    )
-
-    assert add_recipient("rx1", "email", "remove_me@company.it")
-    assert add_recipient("rx2", "sms", "+393330000001")
-    assert add_recipient("rx3", "email", "user3@company.it")
-    ids = {r["id"] for r in get_active_recipients()}
-    assert {"rx1", "rx2", "rx3"} <= ids
+    recipients = build_sqlite_repositories().recipients
+    first = add_recipient("email", "remove_me@company.it")
+    second = add_recipient("sms", "+393330000001")
+    third = add_recipient("email", "user3@company.it")
+    ids = {r.recipient_id for r in recipients.list_active()}
+    assert ids == {first.recipient_id, second.recipient_id, third.recipient_id}
 
     # Deactivate by ID
-    assert deactivate_recipient_by_id("rx1") is True
-    assert deactivate_recipient_by_id("rx1") is False
-    assert deactivate_recipient_by_id("does_not_exist") is False
-    ids = {r["id"] for r in get_active_recipients()}
-    assert "rx1" not in ids and "rx2" in ids
-
-    # Deactivate by address
-    assert deactivate_recipient("user3@company.it", "email") is True
-    assert deactivate_recipient("user3@company.it", "email") is False
-    assert "user3@company.it" not in {r["address"] for r in get_active_recipients()}
+    assert recipients.deactivate(first.recipient_id) is True
+    assert recipients.deactivate(first.recipient_id) is False
+    assert recipients.deactivate("does_not_exist") is False
+    assert [r.recipient_id for r in recipients.list_active()] == [second.recipient_id, third.recipient_id]
 
     # Re-adding reactivates the row
-    assert add_recipient("rx1_new", "email", "remove_me@company.it")
-    assert "remove_me@company.it" in {r["address"] for r in get_active_recipients("email")}
+    assert add_recipient("email", "remove_me@company.it").recipient_id == first.recipient_id
+    assert "remove_me@company.it" in {r.address for r in recipients.list_active("email")}
 
     # Bulk clear
-    assert deactivate_all_recipients() >= 2
-    assert get_active_recipients() == []
-    assert deactivate_all_recipients() == 0
+    assert recipients.deactivate_all() == 3
+    assert recipients.list_active() == []
+    assert recipients.deactivate_all() == 0

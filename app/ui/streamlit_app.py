@@ -264,7 +264,7 @@ def render_ui():
 
     docs = list_workspace(ctx, ss.document_ids)                 # the repository is the source of truth
     ss.document_ids = [d.document_id for d in docs]
-    profile = load_profile()
+    profile = load_profile(ctx)
 
     with st.sidebar:
         render_brand_header()
@@ -507,7 +507,7 @@ def render_ui():
             c_dir = st.text_input("Direzione tecnica / firmatario", value=prof.get("technical_director", ""), key="tenant_director")
             st.caption("I campi disponibili riflettono lo schema del profilo aziendale attualmente supportato dal database.")
         if st.button("Salva profilo aziendale", icon=":material/save:", type="primary", use_container_width=True):
-            save_profile(c_name, c_vat, c_addr, c_rsga, c_dir)
+            save_profile(ctx, c_name, c_vat, c_addr, c_rsga, c_dir)
             st.success("Profilo aziendale salvato.")
             st.rerun()
         st.markdown("#### Anteprima intestazione")
@@ -519,7 +519,7 @@ def render_ui():
     # PAGE 3 — full-page RAG chat. Top-K remains config-driven.
     elif "Chat Documentale" in page:
         section_title("Chat Documentale", "Interroga il contenuto dei documenti attivi. Le risposte si basano sui passaggi recuperati e sui metadati strutturati.")
-        history = chat.history(ss.conversation_id)
+        history = chat.history(ctx, ss.conversation_id)
         with st.container(height=500, border=True):
             if not history:
                 st.info("La conversazione è vuota. Inserisci una domanda sui documenti indicizzati.")
@@ -711,13 +711,13 @@ def render_ui():
             channel = st.selectbox("Canale", ["email", "sms"], key="new_alert_ch")
         if st.button("Aggiungi destinatario", icon=":material/person_add:", use_container_width=True):
             try:
-                alerts.add_recipient(channel, address)
+                alerts.add_recipient(ctx, channel, address)
             except InvalidRecipient as exc:
                 st.warning(str(exc))
             else:
                 st.success("Destinatario aggiunto.")
                 st.rerun()
-        recipients = alerts.list_recipients()
+        recipients = alerts.list_recipients(ctx)
         if recipients:
             st.dataframe(pd.DataFrame([{"Canale": r["channel"].upper(), "Destinatario": r["address"]} for r in recipients]), use_container_width=True, hide_index=True)
             c_sel_rec, c_del_rec, c_clear_rec = st.columns([2.5, 1.2, 1.3], gap="small")
@@ -731,12 +731,12 @@ def render_ui():
                 )
             with c_del_rec:
                 if st.button("Rimuovi destinatario", icon=":material/delete:", use_container_width=True, key="btn_remove_recipient"):
-                    if target_rec_id and alerts.remove_recipient(target_rec_id):
+                    if target_rec_id and alerts.remove_recipient(ctx, target_rec_id):
                         st.toast("Destinatario rimosso con successo.")
                         st.rerun()
             with c_clear_rec:
                 if st.button("Svuota tutti i destinatari", icon=":material/delete_forever:", use_container_width=True, key="btn_clear_all_recipients"):
-                    count = alerts.clear_recipients()
+                    count = alerts.clear_recipients(ctx)
                     st.toast(f"Tutti i destinatari sono stati rimossi ({count}).")
                     st.rerun()
         else:

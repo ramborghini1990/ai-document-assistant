@@ -167,9 +167,10 @@ def _protocol_classes():
 
 
 @pytest.mark.offline
-def test_there_are_five_repository_protocols():
+def test_the_repository_protocols_are_the_listed_ones():
     assert sorted(c.__name__ for c in _protocol_classes()) == [
-        "DeadlineRepository", "DocumentRepository", "ExtractionRepository", "JobRepository", "ReviewRepository"]
+        "AlertLogRepository", "ConversationRepository", "DeadlineRepository", "DocumentRepository",
+        "ExtractionRepository", "JobRepository", "ProfileRepository", "RecipientRepository", "ReviewRepository"]
 
 
 @pytest.mark.offline
@@ -192,7 +193,9 @@ def test_the_sqlite_classes_implement_exactly_the_protocol_methods():
     repos = build_sqlite_repositories()
     pairs = {"DocumentRepository": repos.documents, "ExtractionRepository": repos.extractions,
              "ReviewRepository": repos.reviews, "DeadlineRepository": repos.deadlines,
-             "JobRepository": repos.jobs}
+             "JobRepository": repos.jobs, "ProfileRepository": repos.profiles,
+             "ConversationRepository": repos.conversations, "RecipientRepository": repos.recipients,
+             "AlertLogRepository": repos.alert_log}
     for proto in _protocol_classes():
         impl = pairs[proto.__name__]
         impl_methods = _public_methods(type(impl))

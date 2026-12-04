@@ -177,17 +177,21 @@ def test_storage_conflicts_reexported_from_services_errors():
     assert errors.DeadlineIdConflict is DeadlineIdConflict
 
 
-# ----------------------------------------------------------------------------- default tenant, conversations
+# ----------------------------------------------------------------------------- tenants, conversations
 @pytest.mark.offline
-def test_is_default_tenant(ctx, other_tenant, monkeypatch):
-    from app.services.identity import is_default_tenant
-    assert is_default_tenant(ctx)                                        # tenant None = the default
-    assert not is_default_tenant(other_tenant)
-    import dataclasses
-    assert is_default_tenant(dataclasses.replace(ctx, tenant_id="default"))
-    monkeypatch.setenv("DEFAULT_TENANT_ID", "tenant-b")                  # the configured default moves with the env
-    assert is_default_tenant(other_tenant)
-    assert not is_default_tenant(dataclasses.replace(ctx, tenant_id="default"))
+def test_profile_recipients_and_conversations_serve_every_tenant_separately(ctx, other_tenant):
+    from app.services import alerts, chat, profile
+    seen = {}
+    for context, name in ((ctx, "casa"), (other_tenant, "ospite")):
+        profile.save_profile(context, name)
+        alerts.add_recipient(context, "email", f"{name}@azienda.it")
+        seen[name] = (context, chat.new_conversation(context))
+    for name, (context, conversation) in seen.items():
+        assert profile.load_profile(context)["company_name"] == name
+        assert [r["address"] for r in alerts.list_recipients(context)] == [f"{name}@azienda.it"]
+        chat.require_conversation(context, conversation)
+    with pytest.raises(NotFound):
+        chat.require_conversation(other_tenant, seen["casa"][1])
 
 
 @pytest.mark.offline

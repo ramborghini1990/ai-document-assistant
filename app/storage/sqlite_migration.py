@@ -14,7 +14,7 @@ from app.storage.errors import MigrationError
 from app.storage.migration_plan import TABLES, Row
 
 _UPGRADE_HINT = ("start the application once on SQLite (DATABASE_URL unset), or run "
-                 "app.services.bootstrap.ensure_schema(), then migrate again")
+                 "app.services.bootstrap.ensure_schema() with DATABASE_URL unset, then migrate again")
 
 _SELECTS: Dict[str, str] = {
     "users": "SELECT id, created_at FROM users ORDER BY rowid",
@@ -32,6 +32,13 @@ _SELECTS: Dict[str, str] = {
     "jobs": "SELECT id, tenant_id, kind, status, requested_by, params_json, progress_done, progress_total, "
             "result_json, error_code, error_message, created_at, started_at, heartbeat_at, finished_at "
             "FROM jobs ORDER BY rowid",
+    "company_profile": "SELECT tenant_id, company_name, vat_number, address, rsga_name, technical_director, updated_at "
+                       "FROM company_profile ORDER BY rowid",
+    "conversations": "SELECT id, tenant_id, user_id, document_id, created_at FROM conversations ORDER BY rowid",
+    "messages": "SELECT id, tenant_id, conversation_id, role, content, created_at FROM messages ORDER BY rowid",
+    "alert_recipients": "SELECT id, tenant_id, channel, address, active FROM alert_recipients ORDER BY rowid",
+    "alert_log": "SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, error, "
+                 "sent_at FROM alert_log ORDER BY rowid",
 }
 
 

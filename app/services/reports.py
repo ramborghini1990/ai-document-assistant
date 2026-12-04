@@ -38,7 +38,7 @@ def build_module_exports(ctx: ServiceContext, document_ids: Sequence[str], modul
     docs = live_documents(ctx, document_ids)
     schemas = load_payload(ctx, [d.document_id for d in docs]).get(module_id, {})
     names = [d.filename for d in docs]
-    profile = load_profile()
+    profile = load_profile(ctx)
     chosen = {schema: list(fields) for schema, fields in selected_fields.items()}
     return ModuleExports(
         xlsx=create_styled_excel_report(extracted_data_by_schema=schemas, source_documents=names,
@@ -60,7 +60,7 @@ def build_platform_report(ctx: ServiceContext, document_ids: Sequence[str], rout
     payload = load_payload(ctx, list(by_id))
     labels = {o.route: o.label for o in list_route_options()}
     routing = {by_id[i]: labels[r] for i, r in routes.items() if r is not None and i in by_id and r in labels}
-    profile: Dict[str, Any] = dict(load_profile())
+    profile: Dict[str, Any] = dict(load_profile(ctx))
 
     xlsx = create_platform_excel_report(
         documents=[{"filename": name} for name in by_id.values()], extracted_data_all_modules=payload,

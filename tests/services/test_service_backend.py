@@ -2,6 +2,7 @@
 pieces are recording doubles."""
 import dataclasses
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,15 @@ def pg_schema_calls(monkeypatch):
     bootstrap._ensure_postgres_once.cache_clear()
     yield calls
     bootstrap._ensure_postgres_once.cache_clear()
+
+
+class RecordingConversations:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, user_id, *, tenant_id=None):
+        self.calls.append((user_id, tenant_id))
+        return SimpleNamespace(conversation_id="new-conversation")
 
 
 class RecordingUsers:
@@ -45,13 +55,21 @@ def test_without_database_url_only_the_sqlite_schema_is_ensured(pg_schema_calls)
 
 @pytest.mark.offline
 def test_with_database_url_the_pg_schema_is_ensured_once_per_process(monkeypatch, pg_schema_calls):
-    legacy = []
-    monkeypatch.setattr(bootstrap, "ensure_storage_tables", lambda: pytest.fail("SQLite storage tables in PG mode"))
-    monkeypatch.setattr(bootstrap, "ensure_alert_tables", lambda: legacy.append("alerts"))
+    for name in ("init_db", "ensure_alert_tables", "ensure_storage_tables"):
+        monkeypatch.setattr(bootstrap, name, lambda: pytest.fail("a SQLite table was ensured in PostgreSQL mode"))
     monkeypatch.setenv("DATABASE_URL", URL)
     bootstrap.ensure_schema()
     bootstrap.ensure_schema()                                      # the UI calls this on every rerun
-    assert pg_schema_calls == ["pg"] and legacy == ["alerts", "alerts"]    # recipients and alert log stay on SQLite
+    assert pg_schema_calls == ["pg"]
+
+
+@pytest.mark.offline
+def test_postgres_mode_creates_no_sqlite_file(monkeypatch, pg_schema_calls, tmp_path):
+    path = tmp_path / "unused.db"
+    monkeypatch.setenv("ASSISTANT_DB_PATH", str(path))
+    monkeypatch.setenv("DATABASE_URL", URL)
+    bootstrap.ensure_schema()
+    assert not path.exists()
 
 
 @pytest.mark.offline
@@ -143,5 +161,8 @@ def test_a_caller_supplied_user_is_registered_in_the_callers_tenant(ctx):
 @pytest.mark.offline
 def test_a_new_session_user_comes_from_the_user_directory(ctx):
     users = RecordingUsers()
-    user_id, conversation_id = chat.start_session(_with_users(ctx, users))
-    assert user_id == "new-user" and conversation_id and users.calls == [("create", None)]
+    conversations = RecordingConversations()
+    context = _with_users(ctx, users)
+    context = dataclasses.replace(context, repos=dataclasses.replace(context.repos, conversations=conversations))
+    assert chat.start_session(context) == ("new-user", "new-conversation")
+    assert users.calls == [("create", None)] and conversations.calls == [("new-user", None)]

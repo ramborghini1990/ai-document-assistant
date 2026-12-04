@@ -6,20 +6,27 @@ from dataclasses import dataclass
 
 from app.config import get_database_url
 from app.storage.clock import Clock, system_clock
+from app.storage.pg_alerts import PostgresAlertLogRepository, PostgresRecipientRepository
 from app.storage.pg_connection import Connect
 from app.storage.pg_connection import connection as pg_connect
+from app.storage.pg_conversations import PostgresConversationRepository
 from app.storage.pg_deadlines import PostgresDeadlineRepository
 from app.storage.pg_documents import PostgresDocumentRepository
 from app.storage.pg_extractions import PostgresExtractionRepository
 from app.storage.pg_jobs import PostgresJobRepository
+from app.storage.pg_profiles import PostgresProfileRepository
 from app.storage.pg_reviews import PostgresReviewRepository
 from app.storage.pg_users import PostgresUserDirectory
-from app.storage.protocols import (DeadlineRepository, DocumentRepository, ExtractionRepository, JobRepository,
+from app.storage.protocols import (AlertLogRepository, ConversationRepository, DeadlineRepository, DocumentRepository,
+                                   ExtractionRepository, JobRepository, ProfileRepository, RecipientRepository,
                                    ReviewRepository, UserDirectory)
+from app.storage.sqlite_alerts import SqliteAlertLogRepository, SqliteRecipientRepository
+from app.storage.sqlite_conversations import SqliteConversationRepository
 from app.storage.sqlite_deadlines import SqliteDeadlineRepository
 from app.storage.sqlite_documents import SqliteDocumentRepository
 from app.storage.sqlite_extractions import SqliteExtractionRepository
 from app.storage.sqlite_jobs import SqliteJobRepository
+from app.storage.sqlite_profiles import SqliteProfileRepository
 from app.storage.sqlite_reviews import SqliteReviewRepository
 from app.storage.sqlite_users import SqliteUserDirectory
 
@@ -32,6 +39,10 @@ class Repositories:
     deadlines: DeadlineRepository
     jobs: JobRepository
     users: UserDirectory
+    profiles: ProfileRepository
+    conversations: ConversationRepository
+    recipients: RecipientRepository
+    alert_log: AlertLogRepository
 
 
 def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
@@ -44,6 +55,10 @@ def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
         deadlines=SqliteDeadlineRepository(),
         jobs=SqliteJobRepository(clock),
         users=SqliteUserDirectory(),
+        profiles=SqliteProfileRepository(clock),
+        conversations=SqliteConversationRepository(clock),
+        recipients=SqliteRecipientRepository(),
+        alert_log=SqliteAlertLogRepository(clock),
     )
 
 
@@ -56,6 +71,10 @@ def build_postgres_repositories(clock: Clock = system_clock, connect: Connect = 
         deadlines=PostgresDeadlineRepository(connect),
         jobs=PostgresJobRepository(clock, connect),
         users=PostgresUserDirectory(connect),
+        profiles=PostgresProfileRepository(clock, connect),
+        conversations=PostgresConversationRepository(clock, connect),
+        recipients=PostgresRecipientRepository(connect),
+        alert_log=PostgresAlertLogRepository(clock, connect),
     )
 
 

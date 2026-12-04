@@ -117,3 +117,8 @@ conversion.
   have to be replaced anyway.
 - Map `ValueError` to 422: rejected, it hides defects and corrupt rows as client errors.
 - Celery jobs in this step: deferred (done in ADR 0003); the services are synchronous and the adapter must not change their contract.
+
+## Addendum (2026-12-04): the default-tenant gate is gone
+The "Installation-wide stores" decision is superseded by ADR 0007: alerts, company profile, chat and report exports
+are open to every tenant, each on its own rows; 403 `tenant_not_supported` no longer exists. The trust model above
+is unchanged, so this widens what an unauthenticated caller can do (ADR 0007, Consequences).

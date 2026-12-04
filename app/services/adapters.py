@@ -1,4 +1,4 @@
-"""The only module that wraps the legacy model, vector-index and SQLite helpers behind the service ports.
+"""The only module that wraps the legacy model and vector-index helpers behind the service ports.
 
 Every SDK-backed import is lazy (inside the method), so importing `app.services.*` never loads `google.genai` or
 `chromadb`: an API process or a worker pays for the SDK only when it really calls a model or the index.
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
 
-from app.database import database as legacy_db
 
 COLLECTION = "document_chunks"
 
@@ -62,31 +61,3 @@ class ChromaVectorIndex:
         from app.rag.retriever import retrieve_relevant_chunks
         return retrieve_relevant_chunks(query=query, collection_name=self._collection, top_k=top_k,
                                         document_ids=list(document_ids))
-
-
-# ----------------------------------------------------------------------------- legacy SQLite tables
-# conversations / messages / company_profile have no repository and no tenant column yet (ADR 0001 follow-ups). They stay
-# on the SQLite file in PostgreSQL mode too (ADR 0004). Users are in `repos.users`.
-def create_conversation(user_id: str) -> str:
-    return legacy_db.create_conversation(user_id)
-
-
-def conversation_owner(conversation_id: str) -> Optional[str]:
-    return legacy_db.get_conversation_owner(conversation_id)
-
-
-def save_message(conversation_id: str, role: str, content: str) -> str:
-    return legacy_db.save_message(conversation_id, role, content)
-
-
-def conversation_history(conversation_id: str) -> List[Dict[str, Any]]:
-    return legacy_db.get_conversation_history(conversation_id)
-
-
-def load_company_profile() -> Dict[str, Any]:
-    return legacy_db.get_company_profile()
-
-
-def save_company_profile(company_name: str, vat_number: str, address: str, rsga_name: str,
-                         technical_director: str) -> None:
-    legacy_db.update_company_profile(company_name, vat_number, address, rsga_name, technical_director)

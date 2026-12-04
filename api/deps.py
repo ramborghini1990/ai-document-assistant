@@ -62,15 +62,5 @@ def get_actor_context(ctx: Annotated[ServiceContext, Depends(get_context)]) -> S
     return ctx
 
 
-def require_default_tenant(ctx: Annotated[ServiceContext, Depends(get_context)]) -> None:
-    """Gate for endpoints on installation-wide stores (alerts, company profile, conversations, reports that embed the
-    profile): they have no `tenant_id` yet (ADR 0001 follow-ups), so any other tenant is refused rather than served
-    another tenant's data."""
-    if not identity.is_default_tenant(ctx):
-        raise ApiError(403, "tenant_not_supported",
-                       "This resource is installation-wide and is only available to the default tenant.")
-
-
 Ctx = Annotated[ServiceContext, Depends(get_context)]
 ActorCtx = Annotated[ServiceContext, Depends(get_actor_context)]
-DefaultTenantOnly = Depends(require_default_tenant)

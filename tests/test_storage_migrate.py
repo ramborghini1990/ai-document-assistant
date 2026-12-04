@@ -71,8 +71,11 @@ class FakeTarget:
 
     def fetch(self, table, wanted):
         assert self.database.has_schema, "reading a table that does not exist"
+        key = "tenant_id" if table == "company_profile" else "id"               # one profile per tenant
+        scope = {"alert_recipients": "tenant_id", "alert_log": "deadline_id"}.get(table)
         return [dict(r) for r in self.tables.get(table, [])
-                if r.get("id") in wanted.ids or r.get("document_id") in wanted.document_ids]
+                if r.get(key) in wanted.ids or r.get("document_id") in wanted.document_ids
+                or (scope is not None and r.get(scope) in wanted.scope)]
 
     def insert(self, table, row):
         assert not self.read_only, "a dry run must not write"
@@ -93,6 +96,11 @@ def seed(filename="segreto.pdf"):
     repos.deadlines.upsert("dl-1", "module_x", "schema_x", "campo", "descrizione riservata", "2027-01-31", [7],
                            source_document=filename, source_document_id=doc, tenant_id="a")
     repos.jobs.create("k", user, {}, tenant_id="a")
+    repos.profiles.save("Azienda riservata", tenant_id="a")
+    conversation = repos.conversations.create(user, tenant_id="a").conversation_id
+    repos.conversations.add_messages(conversation, [("user", "domanda riservata")], tenant_id="a")
+    repos.recipients.add("email", "riservato@example.com", tenant_id="a")
+    repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "riservato@example.com", "sent", tenant_id="a")
     return repos, user, doc
 
 
@@ -163,6 +171,19 @@ def test_one_conflict_writes_nothing(isolated_database):
     report = run(database, isolated_database, dry_run=False)
     assert report.blocked and not report.written and database.tables == before
     assert [(c.table, c.columns) for c in report.comparison.conflicts] == [("deadlines", ("active",))]
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log"])
+def test_the_same_alert_row_under_another_id_in_the_target_blocks(isolated_database, table):
+    seed()
+    database = FakeDatabase()
+    run(database, isolated_database, dry_run=False)
+    database.tables[table][0]["id"] = "scritto-in-postgres"
+    before = database.snapshot()
+    report = run(database, isolated_database, dry_run=False)
+    assert report.blocked and database.tables == before
+    assert [(c.table, c.code) for c in report.comparison.conflicts] == [(table, "already_stored")]
 
 
 @pytest.mark.offline
@@ -249,7 +270,7 @@ def test_the_output_has_no_url_password_page_text_filename_or_value(wired, caplo
     wired.tables["documents"][0]["filename"] = "altro-segreto.pdf"
     wired.tables["extraction_records"][0]["record_json"] = "{}"
     assert cli.main(["--dry-run"]) == 1
-    for secret in ("s3cr3t-pw", "db.invalid", "segreto.pdf", "riservato", "riservata"):
+    for secret in ("s3cr3t-pw", "db.invalid", "segreto.pdf", "riservato", "riservata", "example.com"):
         assert secret not in caplog.text, secret
     assert "migration_conflict table=documents" in caplog.text and "columns=filename" in caplog.text
 
@@ -262,7 +283,7 @@ def test_the_summary_reports_counts_tenants_and_users_without_activity(wired, ca
     assert cli.main([]) == 0
     assert "migration_table table=documents source=1 inserted=1 identical=0" in caplog.text
     assert "migration_tenant tenant=a table=documents rows=1" in caplog.text
-    assert "migration_users_without_documents_or_jobs count=1 assigned_tenant=default" in caplog.text
+    assert "migration_users_without_activity count=1 assigned_tenant=default" in caplog.text
     assert "migration_active_jobs count=1" in caplog.text
     caplog.clear()
     assert cli.main(["--dry-run"]) == 0

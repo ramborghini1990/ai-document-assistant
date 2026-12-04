@@ -1,15 +1,17 @@
 """SQLite -> PostgreSQL migration against a real server (ADR 0005). Opt-in: only collected with `TEST_DATABASE_URL`;
 every test gets its own throw-away schema. The source is the isolated SQLite file of the test."""
+import dataclasses
 import os
 from datetime import date, datetime, timezone
 
 import pytest
 
-from app.alerts.dispatcher import dispatch_alerts
-from app.alerts.store import add_recipient, log_alert_result, upsert_deadline
+from app.alerts.store import upsert_deadline
 from app.database.database import create_document, create_user
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
+from app.services import alerts
+from app.services.bootstrap import build_default_context
 from app.storage import migrate as cli
 from app.storage import migration_plan as mp
 from app.storage import pg_connection
@@ -122,6 +124,56 @@ def test_the_repositories_read_the_same_objects_from_both_backends(isolated_data
     assert migrate(isolated_database).written
     assert everything(build_postgres_repositories()) == expected
     assert {t: len(expected[t][0]) for t in TENANTS} == {"a": 4, "b": 4, "default": 1}
+
+
+def seed_once_global(repos, owners):
+    """Profile, chat, recipients and alert log of two tenants, with the awkward values of each."""
+    conversations = {}
+    for tenant in ("a", "b"):
+        repos.profiles.save(f"Società {tenant}", "IT1", "via Roma", "", "", tenant_id=tenant)
+        conversation = repos.conversations.create(owners[tenant], tenant_id=tenant).conversation_id
+        repos.conversations.add_messages(conversation, [("user", "z"), ("assistant", "città\x00fine"), ("user", "")],
+                                         tenant_id=tenant)
+        conversations[tenant] = conversation
+        repos.recipients.add("sms", "+393331234567", tenant_id=tenant)
+        repos.recipients.add("email", "qualita@example.com", tenant_id=tenant)
+        gone = repos.recipients.add("email", "spento@example.com", tenant_id=tenant)
+        repos.recipients.deactivate(gone.recipient_id, tenant_id=tenant)
+        for status, threshold in (("failed", 7), ("sent", 7), ("sent", -1)):
+            repos.alert_log.record(f"dl-{tenant}-z.pdf", "2027-01-31", threshold, "email", "qualita@example.com", status,
+                                   tenant_id=tenant)
+    return conversations
+
+
+def once_global(repos, conversations):
+    return {tenant: (repos.profiles.get(tenant_id=tenant), repos.conversations.get(ident, tenant_id=tenant),
+                     repos.conversations.list_messages(ident, tenant_id=tenant),
+                     repos.recipients.list_active(tenant_id=tenant),
+                     [repos.alert_log.was_sent(f"dl-{tenant}-z.pdf", "2027-01-31", t, "email", "qualita@example.com",
+                                               tenant_id=tenant) for t in (7, -1, 30)])
+            for tenant, ident in conversations.items()}
+
+
+def test_the_once_global_tables_are_read_the_same_from_both_backends(isolated_database, target):
+    repos, owners, _ = seed()
+    conversations = seed_once_global(repos, owners)
+    expected = once_global(repos, conversations)
+    assert migrate(isolated_database).written
+    assert once_global(build_postgres_repositories(), conversations) == expected
+    assert expected["a"][4] == [True, True, False] and len(expected["a"][2]) == 3
+    second = migrate(isolated_database)
+    assert second.written and not any(second.comparison.to_insert.values())
+
+
+def test_a_recipient_added_in_postgres_first_blocks_the_migration(isolated_database, target):
+    repos, owners, _ = seed()
+    seed_once_global(repos, owners)
+    ensure_postgres_tables()
+    build_postgres_repositories().recipients.add("email", "qualita@example.com", tenant_id="a")
+    report = migrate(isolated_database)
+    assert report.blocked and [(c.table, c.code) for c in report.comparison.conflicts] == [
+        ("alert_recipients", "already_stored")]
+    assert count("documents") == 0
 
 
 def test_listing_order_is_preserved_when_timestamps_tie(isolated_database, target):
@@ -239,13 +291,13 @@ def test_a_sent_alert_is_not_resent_after_migration(isolated_database, target):
     repos = build_sqlite_repositories(lambda: NOW)
     for ident in ("dl-sent", "dl-new"):
         repos.deadlines.upsert(ident, "module_x", "schema_x", "campo", ident, "2027-01-31", [30, 7])
-    add_recipient("r1", "email", "qualcuno@example.com")
-    log_alert_result("log-1", "dl-sent", "2027-01-31", 7, "email", "qualcuno@example.com", "sent")
+    repos.recipients.add("email", "qualcuno@example.com")
+    repos.alert_log.record("dl-sent", "2027-01-31", 7, "email", "qualcuno@example.com", "sent")
     migrate(isolated_database)
-    rows = [{"id": d.deadline_id, "module_id": d.module_id, "description": d.description, "due_date": d.due_date,
-             "thresholds": list(d.thresholds)} for d in build_postgres_repositories().deadlines.list_active()]
-    stats = dispatch_alerts(today=date(2027, 1, 26), dry_run=True, deadlines=rows)
-    assert len(rows) == 2 and stats["sent_email"] == 1                 # only the one never sent
+    ctx = dataclasses.replace(build_default_context(with_jobs=False), today=lambda: date(2027, 1, 26))
+    assert type(ctx.repos.alert_log).__name__.startswith("Postgres")
+    assert len(ctx.repos.deadlines.list_active()) == 2
+    assert alerts.simulate_dispatch(ctx).stats["sent_email"] == 1      # only the one never sent
 
 
 def test_the_command_line_runs_end_to_end(isolated_database, target):

@@ -21,8 +21,15 @@ What it does:
   `extra_json`. Pages of removed documents are not copied and are deleted from the legacy table. Anything else
   that cannot be copied as stored (see `_copy_legacy_pages`) refuses the whole upgrade.
 
-Other legacy tables (`users`, `conversations`, `messages`, `alert_log`, `alert_recipients`,
-`company_profile`) get no tenant column yet: see ADR 0001, "Storage layer".
+- creates `company_profile` (one row per tenant); a table of the old single-row layout is rebuilt
+  (`schema_upgrades.py`, ADR 0007);
+- creates `conversations` and `messages`, and adds a nullable `tenant_id` to older ones: an old conversation goes to the
+  default tenant, a message to its conversation's tenant, and a message without a conversation stays unassigned;
+- creates `alert_recipients` (unique per tenant; an older table is rebuilt and its rows go to the default tenant) and
+  `alert_log`; an older log gets a nullable `tenant_id`, each row taking its deadline's tenant (the default tenant when
+  the deadline is gone), and `sent` becomes unique per tenant.
+
+The legacy `users` table gets no tenant column (ADR 0007).
 """
 from __future__ import annotations
 
@@ -34,6 +41,8 @@ from typing import Any, Dict, List, Tuple
 from app.config import get_default_tenant_id
 from app.storage import prepare
 from app.storage.connection import connection
+from app.storage.schema_upgrades import (add_column, scope_alert_log, scope_conversations, table_columns,
+                                         upgrade_company_profile, upgrade_recipients)
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +66,64 @@ CREATE TABLE IF NOT EXISTS document_pages (
 )
 """
 
-_DDL = _PAGES_DDL + """;
+_PROFILE_DDL = """
+CREATE TABLE IF NOT EXISTS company_profile (
+  tenant_id TEXT NOT NULL PRIMARY KEY,
+  company_name TEXT NOT NULL,
+  vat_number TEXT,
+  address TEXT,
+  rsga_name TEXT,
+  technical_director TEXT,
+  updated_at TEXT
+)
+"""
+
+_CONVERSATIONS_DDL = """
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  document_id TEXT REFERENCES documents(id),
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT
+)
+"""
+
+_RECIPIENTS_DDL = """
+CREATE TABLE IF NOT EXISTS alert_recipients (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+  address TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (tenant_id, channel, address)
+)
+"""
+
+_ALERT_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS alert_log (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deadline_id TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  threshold_days INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+_DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL)) + """;
 
 CREATE TABLE IF NOT EXISTS extraction_results (
   tenant_id TEXT NOT NULL,
@@ -129,18 +195,9 @@ CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs(tenant_id, created_at)
 """
 
 
-def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})")}
-
-
-def _add_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
-    if column not in _columns(conn, table):
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
-
-
 def _needs_pages_upgrade(conn: sqlite3.Connection) -> bool:
     """True for the known legacy layout. Any other layout without the current columns is refused, never guessed."""
-    columns = _columns(conn, "document_pages")
+    columns = table_columns(conn, "document_pages")
     if _ADDED_PAGE_COLUMNS <= columns:
         return False
     if columns != _LEGACY_PAGE_COLUMNS:
@@ -205,7 +262,7 @@ def _upgrade_legacy_pages(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
     if not _needs_pages_upgrade(conn):
         return
-    if _columns(conn, LEGACY_PAGES_TABLE):
+    if table_columns(conn, LEGACY_PAGES_TABLE):
         raise RuntimeError(f"{_REFUSED}: {LEGACY_PAGES_TABLE} already exists and is never overwritten")
     conn.execute(f"ALTER TABLE document_pages RENAME TO {LEGACY_PAGES_TABLE}")
     conn.execute(_PAGES_DDL)
@@ -223,13 +280,18 @@ def ensure_storage_tables() -> None:
                     f"ensure_storage_tables: base table '{table}' is missing; run init_db() and "
                     "ensure_alert_tables() first"
                 )
-        _add_column(conn, "documents", "tenant_id", "TEXT")
-        _add_column(conn, "documents", "removed_at", "TEXT")
-        _add_column(conn, "deadlines", "tenant_id", "TEXT")
+        add_column(conn, "documents", "tenant_id", "TEXT")
+        add_column(conn, "documents", "removed_at", "TEXT")
+        add_column(conn, "deadlines", "tenant_id", "TEXT")
         conn.executescript(_DDL)
         conn.execute("CREATE INDEX IF NOT EXISTS ix_documents_tenant ON documents(tenant_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_deadlines_tenant ON deadlines(tenant_id)")
         conn.execute("UPDATE documents SET tenant_id = ? WHERE tenant_id IS NULL", (tenant,))
         conn.execute("UPDATE deadlines SET tenant_id = ? WHERE tenant_id IS NULL", (tenant,))
+        scope_conversations(conn, tenant)
+        scope_alert_log(conn, tenant)                   # after the deadlines are stamped
         conn.commit()                                   # pages take their tenant from the stamped documents
         _upgrade_legacy_pages(conn)
+        conn.commit()                                   # a table rebuild runs in a transaction of its own
+        upgrade_company_profile(conn, tenant, _PROFILE_DDL)
+        upgrade_recipients(conn, tenant, _RECIPIENTS_DDL)

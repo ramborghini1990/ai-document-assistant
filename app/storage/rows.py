@@ -8,7 +8,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol
 
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue, Record
-from app.storage.protocols import ReviewEvent, StoredDeadline, StoredDocument, StoredJob
+from app.storage.protocols import (ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
+                                   StoredMessage, StoredProfile, StoredRecipient)
 
 DOCUMENT_COLUMNS = "id, tenant_id, user_id, filename, uploaded_at, removed_at"
 DEADLINE_COLUMNS = ("id, tenant_id, module_id, schema_name, field_name, description, due_date, thresholds, active, "
@@ -17,6 +18,10 @@ REVIEW_COLUMNS = ("id, tenant_id, document_id, module_id, schema_name, record_ke
                   "new_json, reviewer_id, reviewed_at, reason")
 JOB_COLUMNS = ("id, tenant_id, kind, status, requested_by, params_json, progress_done, progress_total, result_json, "
                "error_code, error_message, created_at, started_at, heartbeat_at, finished_at")
+PROFILE_COLUMNS = "tenant_id, company_name, vat_number, address, rsga_name, technical_director, updated_at"
+CONVERSATION_COLUMNS = "id, tenant_id, user_id, document_id, created_at"
+MESSAGE_COLUMNS = "id, tenant_id, conversation_id, role, content, created_at"
+RECIPIENT_COLUMNS = "id, tenant_id, channel, address, active"
 
 
 class Row(Protocol):
@@ -36,6 +41,34 @@ def to_document(row: Row) -> StoredDocument:
         document_id=str(row["id"]), tenant_id=str(row["tenant_id"]), user_id=str(row["user_id"]),
         filename=str(row["filename"]), uploaded_at=str(row["uploaded_at"]), removed_at=_text(row["removed_at"]),
     )
+
+
+def to_profile(row: Row) -> StoredProfile:
+    return StoredProfile(
+        tenant_id=str(row["tenant_id"]), company_name=str(row["company_name"]), vat_number=_text(row["vat_number"]),
+        address=_text(row["address"]), rsga_name=_text(row["rsga_name"]),
+        technical_director=_text(row["technical_director"]), updated_at=_text(row["updated_at"]),
+    )
+
+
+def to_conversation(row: Row) -> StoredConversation:
+    return StoredConversation(
+        conversation_id=str(row["id"]), tenant_id=str(row["tenant_id"]), user_id=str(row["user_id"]),
+        created_at=_text(row["created_at"]), document_id=_text(row["document_id"]),
+    )
+
+
+def to_message(row: Row, content: str) -> StoredMessage:
+    """`content` is passed apart: each backend stores it in its own way."""
+    return StoredMessage(
+        message_id=str(row["id"]), tenant_id=str(row["tenant_id"]), conversation_id=str(row["conversation_id"]),
+        role=str(row["role"]), content=content, created_at=_text(row["created_at"]),
+    )
+
+
+def to_recipient(row: Row) -> StoredRecipient:
+    return StoredRecipient(recipient_id=str(row["id"]), tenant_id=str(row["tenant_id"]), channel=str(row["channel"]),
+                           address=str(row["address"]), active=bool(row["active"]))
 
 
 def to_page(page_number: Any, text: str, extra_json: str) -> Mapping[str, Any]:

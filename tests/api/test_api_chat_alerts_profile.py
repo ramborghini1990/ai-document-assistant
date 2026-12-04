@@ -1,5 +1,4 @@
-"""Chat, alerts and the company profile through HTTP. These sit on installation-wide stores, so every one of them
-is refused (403) for a tenant other than the default (ADR 0002)."""
+"""Chat, alerts and the company profile through HTTP, each scoped to the caller's tenant (ADR 0007)."""
 import sqlite3
 
 import pytest
@@ -98,11 +97,31 @@ def test_a_conversation_belongs_to_its_creator(doc, client):
 
 
 @pytest.mark.offline
-def test_chat_needs_a_reviewer_and_the_default_tenant(client):
+def test_chat_needs_a_reviewer(client):
     assert client.post("/v1/chat/conversations").status_code == 400
-    res = client.post("/v1/chat/conversations", headers=tenant_b())
-    assert res.status_code == 403 and res.json()["error"]["code"] == "tenant_not_supported"
-    assert client.get("/v1/chat/conversations/x", headers=tenant_b()).status_code == 403
+    assert client.post("/v1/chat/conversations", headers={"X-Tenant-ID": "tenant-b"}).status_code == 400
+    assert client.get("/v1/chat/conversations/x").status_code == 400
+
+
+@pytest.mark.offline
+def test_another_tenant_chats_about_its_own_documents(doc, client, fakes):
+    theirs = doc("t.pdf", "contenuto estraneo", headers=tenant_b())
+    mine = doc("a.pdf", "contenuto di casa")
+    conversation = _conversation(client, headers=tenant_b())
+    res = _ask(client, conversation, "domanda", [theirs, mine], headers=tenant_b())
+    assert res.status_code == 200
+    assert "contenuto estraneo" in fakes.answers.prompts[0] and "contenuto di casa" not in fakes.answers.prompts[0]
+
+
+@pytest.mark.offline
+def test_same_reviewer_cannot_read_a_conversation_across_tenants(doc, client, fakes):
+    a = doc("a.pdf", "testo")
+    conversation = _conversation(client)
+    assert _ask(client, conversation, "domanda riservata", [a]).status_code == 200
+    assert client.get(f"/v1/chat/conversations/{conversation}", headers=tenant_b()).status_code == 404
+    assert _ask(client, conversation, "domanda", [a], headers=tenant_b()).status_code == 404
+    assert len(fakes.answers.prompts) == 1
+    assert len(client.get(f"/v1/chat/conversations/{conversation}", headers=REVIEWER).json()) == 2
 
 
 # ----------------------------------------------------------------------------- alert recipients
@@ -192,7 +211,7 @@ def test_unconfigured_channel_is_counted_simulated_never_sent(due_alert, client,
     from app.alerts.dispatcher import DispatchReadiness
     from app.services import alerts as alerts_service
     permissive = DispatchReadiness(True, (), (), 2, 2, 1, 0, False, False, 2)
-    monkeypatch.setattr(alerts_service, "check_dispatch_readiness", lambda today=None, deadlines=None: permissive)
+    monkeypatch.setattr(alerts_service, "check_dispatch_readiness", lambda today=None, **inputs: permissive)
     res = client.post("/v1/alerts/dispatch", params={"dry_run": "false"}, headers=REVIEWER)
     assert res.status_code == 200 and res.json()["dry_run"] is False
     assert res.json()["stats"]["simulated"] >= 1 and res.json()["stats"]["sent_email"] == 0
@@ -218,17 +237,50 @@ def test_profile_put_needs_a_reviewer_and_rejects_unknown_keys(client):
 
 
 @pytest.mark.offline
-def test_global_store_endpoints_are_403_for_a_non_default_tenant(client):
-    calls = [("get", "/v1/profile", None), ("put", "/v1/profile", {"company_name": "X"}),
-             ("get", "/v1/alerts/channels", None), ("get", "/v1/alerts/recipients", None),
-             ("post", "/v1/alerts/recipients", {"channel": "email", "address": "a@b.it"}),
-             ("delete", "/v1/alerts/recipients", None), ("get", "/v1/alerts/readiness", None),
-             ("post", "/v1/alerts/dispatch", None), ("get", "/v1/chat/conversations/x", None)]
-    for method, path, body in calls:
-        res = getattr(client, method)(path, headers=tenant_b(), **({"json": body} if body is not None else {}))
-        assert res.status_code == 403, (method, path, res.text)
-        assert res.json()["error"]["code"] == "tenant_not_supported"
-    assert client.get("/v1/profile").json()["company_name"] == ""                   # nothing was written
+def test_profile_is_isolated_per_tenant(client):
+    client.put("/v1/profile", json={"company_name": "Azienda di casa"}, headers=REVIEWER)
+    assert client.get("/v1/profile", headers=tenant_b()).json()["company_name"] == ""
+    assert client.put("/v1/profile", json={"company_name": "Estranea"}, headers=tenant_b()).status_code == 200
+    assert client.get("/v1/profile").json()["company_name"] == "Azienda di casa"
+    assert client.get("/v1/profile", headers=tenant_b()).json()["company_name"] == "Estranea"
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method,path,body", [
+    ("get", "/v1/profile", None), ("put", "/v1/profile", {"company_name": "X"}),
+    ("post", "/v1/reports/module/iso_14001", {"document_ids": ["x"]}),
+    ("post", "/v1/reports/platform", {"document_ids": ["x"], "preferred_module": "iso_14001"}),
+    ("post", "/v1/chat/conversations", None), ("get", "/v1/chat/conversations/x", None),
+    ("post", "/v1/chat/ask", {"conversation_id": "x", "question": "q", "document_ids": ["x"]}),
+    ("get", "/v1/alerts/channels", None), ("get", "/v1/alerts/recipients", None),
+    ("post", "/v1/alerts/recipients", {"channel": "email", "address": "a@b.it"}),
+    ("delete", "/v1/alerts/recipients", None), ("get", "/v1/alerts/readiness", None),
+    ("post", "/v1/alerts/dispatch", None)])
+@pytest.mark.parametrize("value", ["", "  ", "bad tenant"])
+def test_a_malformed_tenant_header_is_400_on_every_formerly_gated_endpoint(client, method, path, body, value):
+    headers = {"X-Tenant-ID": value, **REVIEWER}
+    res = getattr(client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
+    assert res.status_code == 400 and res.json()["error"]["code"] == "invalid_tenant_id", res.text
+    assert client.get("/v1/profile").json()["company_name"] == ""
+
+
+@pytest.mark.offline
+def test_recipients_are_invisible_and_undeletable_across_tenants(client):
+    (ours,) = client.post("/v1/alerts/recipients", json={"channel": "email", "address": "a@b.it"},
+                          headers=REVIEWER).json()
+    them = {**tenant_b(), **REVIEWER}
+    assert client.get("/v1/alerts/recipients", headers=them).json() == []
+    assert client.delete(f"/v1/alerts/recipients/{ours['id']}", headers=them).status_code == 404
+    assert client.delete("/v1/alerts/recipients", headers=them).json() == {"deactivated": 0}
+    assert client.get("/v1/alerts/recipients").json() == [ours]
+
+
+@pytest.mark.offline
+def test_another_tenants_dispatch_never_uses_our_recipients(due_alert, client):
+    ready = client.get("/v1/alerts/readiness", headers=tenant_b()).json()
+    assert (ready["n_email"], ready["n_deadlines"], ready["can_send"]) == (0, 0, False)
+    res = client.post("/v1/alerts/dispatch", headers=tenant_b())
+    assert res.status_code == 200 and res.json()["stats"]["sent_email"] == 0
 
 
 @pytest.mark.offline

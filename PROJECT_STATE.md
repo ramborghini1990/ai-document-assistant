@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 PostgreSQL connection pool, Chroma server option and Docker Compose stack done (ADR 0006); next: decide on the unmigrated legacy tables, then cut over the local install.
+- **Current Milestone:** Phase 2 tenant-scoped company profile, conversations, alert recipients and alert log done (ADR 0007); next: try the SQLite upgrade on a copy of the local database, decide on the unmigrated legacy tables, then cut over the local install.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1522/1522 offline Pytest tests passing and mypy strict clean (95 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-03 (399 tests on SQLite and PostgreSQL 16.16, direct and pooled).
+- **Test Suite Status:** 1736/1736 offline Pytest tests passing and mypy strict clean (102 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-04 (626 tests on SQLite and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-04 — Phase 2: tenant-scoped profile, conversations, alert recipients and alert log (ADR 0007)
+- Storage: `ProfileRepository`, `ConversationRepository`, `RecipientRepository`, `AlertLogRepository` in `app/storage/` (`sqlite_*.py`, `pg_*.py`); `app/storage/schema_upgrades.py` upgrades older SQLite layouts on start, keeping `company_profile_legacy` and `alert_recipients_legacy`; `app.storage.migrate` copies the five tables.
+- Services and API: `app/services/{profile,chat,alerts}.py` use the context's tenant; `require_default_tenant` / `DefaultTenantOnly` removed from `api/deps.py`; the dispatcher in `app/alerts/dispatcher.py` takes deadlines, recipients and ledger as required arguments.
+- Operation: `python -m app.alerts.run` gained `--tenant` (default `DEFAULT_TENANT_ID`); in PostgreSQL mode `app/services/bootstrap.py` writes no SQLite file.
+- Behaviour changes: question and answer are saved together; any tenant can manage its recipients and send through the installation's SMTP / Twilio accounts, and the tenant header is still unauthenticated.
+- Not verified: the upgrade and the migration on a real user database (back up the SQLite file before the first start); a real SMTP / Twilio send; a compose stack run.
+- Suite: 1736 passed (was 1522); mypy strict clean on 102 source files; live contract suite on `postgres:16`: 626 passed.
 
 ### 2026-12-03 — Phase 2: PostgreSQL connection pool, Chroma server option and Docker Compose stack (ADR 0006)
 - Pool: `app/storage/pg_connection.py` adds `open_pool()` / `close_pool()` on `psycopg-pool==3.3.3`, opened through `app/services/bootstrap.py` by `api/main.py`, `worker/tasks.py` and `app/ui/streamlit_app.py`; settings `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` in `app/config.py`. CLIs and tests keep one direct connection per unit of work.

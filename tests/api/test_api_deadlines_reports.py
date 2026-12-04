@@ -208,12 +208,20 @@ def test_report_of_foreign_tenant_documents_is_404(doc, client):
 
 
 @pytest.mark.offline
-def test_reports_are_default_tenant_only(extracted, client):
+def test_another_tenant_gets_its_own_report_and_404_for_foreign_documents(extracted, doc, client):
     ids, _ = extracted
+    client.put("/v1/profile", json={"company_name": "Azienda di casa"}, headers=REVIEWER)
+    client.put("/v1/profile", json={"company_name": "Azienda estranea"}, headers=tenant_b())
     for path, body in ((f"/v1/reports/module/{MODULE}", {"document_ids": ids}),
                        ("/v1/reports/platform", {"document_ids": ids, "preferred_module": MODULE})):
         res = client.post(path, json=body, headers=tenant_b())
-        assert res.status_code == 403 and res.json()["error"]["code"] == "tenant_not_supported"
+        assert res.status_code == 404 and res.json()["error"]["code"] == "no_documents", path
+    theirs = doc("t.pdf", "altro", headers=tenant_b())
+    res = client.post("/v1/reports/platform", json={"document_ids": [theirs, *ids], "preferred_module": MODULE},
+                      headers=tenant_b())
+    text = _xlsx_text(res.content)
+    assert res.status_code == 200 and "t.pdf" in text and "Azienda estranea" in text
+    assert "a.pdf" not in text and "Azienda di casa" not in text
 
 
 @pytest.mark.offline

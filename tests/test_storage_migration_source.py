@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from app.alerts.store import add_recipient, ensure_alert_tables
-from app.database.database import create_conversation, create_user, init_db
+from app.alerts.store import ensure_alert_tables
+from app.database.database import create_user, init_db
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.storage import migration_plan as mp
 from app.storage.errors import MigrationError
@@ -45,6 +45,11 @@ def test_every_migrated_table_is_read_and_the_plan_accepts_it(isolated_database)
     repos, user, _ = seed()
     repos.deadlines.upsert("dl-1", "module_x", "schema_x", "campo", "d", "2027-01-31", [7], tenant_id="a")
     repos.jobs.create("k", user, {"x": 1}, tenant_id="a")
+    repos.profiles.save("Azienda", tenant_id="a")
+    conversation = repos.conversations.create(user, tenant_id="a").conversation_id
+    repos.conversations.add_messages(conversation, [("user", "domanda")], tenant_id="a")
+    repos.recipients.add("email", "a@b.it", tenant_id="a")
+    repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "a@b.it", "sent", tenant_id="a")
     found = read_source(isolated_database)
     assert set(found) == {t.name for t in mp.TABLES}
     assert all(found[t.name] for t in mp.TABLES)
@@ -143,11 +148,14 @@ def test_rows_come_in_insertion_order(isolated_database):
 
 @pytest.mark.offline
 def test_legacy_tables_are_not_read(isolated_database):
-    _, user, doc = seed()
-    create_conversation(user, doc)
-    add_recipient("r1", "email", "a@b.it")
+    seed()
+    conn = sqlite3.connect(isolated_database)
+    conn.execute("CREATE TABLE alert_recipients_legacy (id TEXT, channel TEXT, address TEXT, active INTEGER)")
+    conn.execute("INSERT INTO alert_recipients_legacy VALUES ('r1', 'email', 'vecchio@b.it', 1)")
+    conn.commit()
+    conn.close()
     found = read_source(isolated_database)
-    assert not set(found) & {"conversations", "messages", "company_profile", "alert_recipients", "alert_log"}
+    assert found["alert_recipients"] == [] and not [name for name in found if name.endswith("_legacy")]
 
 
 @pytest.mark.offline

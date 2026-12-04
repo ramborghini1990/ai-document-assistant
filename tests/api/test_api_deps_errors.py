@@ -72,12 +72,12 @@ def test_actor_endpoints_require_the_reviewer(probe):
 
 @pytest.mark.offline
 def test_default_tenant_env_override_is_respected(client, monkeypatch):
-    """The gate compares with the configured default tenant, read per request."""
+    """No header means the configured default tenant, read per request."""
     monkeypatch.setenv("DEFAULT_TENANT_ID", "tenant-b")
-    assert client.get("/v1/profile").status_code == 200                              # no header = the default
-    assert client.get("/v1/profile", headers={"X-Tenant-ID": "tenant-b"}).status_code == 200
-    res = client.get("/v1/profile", headers={"X-Tenant-ID": "default"})
-    assert res.status_code == 403 and res.json()["error"]["code"] == "tenant_not_supported"
+    assert client.put("/v1/profile", json={"company_name": "Casa"}, headers=REVIEWER).status_code == 200
+    named = client.get("/v1/profile", headers={"X-Tenant-ID": "tenant-b"})
+    assert named.json()["company_name"] == "Casa"
+    assert client.get("/v1/profile", headers={"X-Tenant-ID": "default"}).json()["company_name"] == ""
 
 
 # ----------------------------------------------------------------------------- error mapping

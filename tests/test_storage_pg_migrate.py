@@ -43,7 +43,7 @@ def row(table, **values):
 @pytest.mark.parametrize("table", [t.name for t in mp.TABLES])
 def test_inserts_never_update_or_delete(table):
     db = Db()
-    pg_migrate.PostgresMigrationTarget(db).insert(table, row(table, text="", active=True))
+    pg_migrate.PostgresMigrationTarget(db).insert(table, row(table, text="", content="", active=True))
     ((query, params),) = db.calls
     assert query.startswith(f"INSERT INTO {table} (") and "ON CONFLICT DO NOTHING RETURNING" in query
     assert not re.search(r"\b(UPDATE|DELETE|TRUNCATE)\b", query)
@@ -59,8 +59,8 @@ def test_seq_is_never_written():
 def test_the_values_are_passed_in_the_order_of_the_columns():
     for table, query in pg_migrate.INSERTS.items():
         listed = [c.strip() for c in query.split("(", 1)[1].split(")", 1)[0].split(",")]
-        expected = ["text_utf8" if (table, c.name) == ("document_pages", "text") else c.name
-                    for c in mp.SPECS[table].columns]
+        stored = dict([mp.BYTEA_COLUMNS[table]]) if table in mp.BYTEA_COLUMNS else {}
+        expected = [stored.get(c.name, c.name) for c in mp.SPECS[table].columns]
         assert listed == expected, table
 
 
@@ -69,6 +69,16 @@ def test_page_text_is_written_as_utf8_bytes():
     db = Db()
     pg_migrate.PostgresMigrationTarget(db).insert("document_pages", row("document_pages", text="città\x00"))
     assert "città\x00".encode("utf-8") in db.calls[0][1]
+
+
+@pytest.mark.offline
+def test_message_content_is_written_and_read_as_utf8_bytes():
+    db = Db()
+    pg_migrate.PostgresMigrationTarget(db).insert("messages", row("messages", content="città\x00"))
+    assert "città\x00".encode("utf-8") in db.calls[0][1]
+    reader = Db(lambda query, params: [{"id": "m", "content_utf8": memoryview("è\x00".encode("utf-8"))}])
+    assert pg_migrate.PostgresMigrationTarget(reader).fetch("messages", mp.Lookup(ids=("m",))) == [
+        {"id": "m", "content": "è\x00"}]
 
 
 @pytest.mark.offline
@@ -99,7 +109,7 @@ def test_fetched_pages_come_back_in_the_portable_shape():
 @pytest.mark.parametrize("table", [t.name for t in mp.TABLES])
 def test_reads_use_parameters_and_select_every_column(table):
     db = Db(lambda query, params: [])
-    pg_migrate.PostgresMigrationTarget(db).fetch(table, mp.Lookup(ids=("i",), document_ids=("d",)))
+    pg_migrate.PostgresMigrationTarget(db).fetch(table, mp.Lookup(ids=("i",), document_ids=("d",), scope=("s",)))
     ((query, params),) = db.calls
     assert query.startswith("SELECT ") and query.count("%s") == len(params) >= 1
     selected = query[len("SELECT "):].split(" FROM ")[0]

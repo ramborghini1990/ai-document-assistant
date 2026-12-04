@@ -7,7 +7,8 @@ import pytest
 from app.storage import pg_schema
 
 TABLES = ("users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
-          "deadlines", "jobs")
+          "deadlines", "jobs", "company_profile",
+          "conversations", "messages", "alert_recipients", "alert_log")
 DDL = "\n".join(pg_schema.STATEMENTS)
 
 
@@ -33,7 +34,9 @@ def test_every_table_has_a_mandatory_tenant(name):
     ("document_pages", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)"),
     ("extraction_results", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)"),
     ("extraction_records", "REFERENCES extraction_results (tenant_id, document_id, schema_name) ON DELETE CASCADE"),
-    ("review_events", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)")])
+    ("review_events", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)"),
+    ("conversations", "FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id)"),
+    ("messages", "FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations (tenant_id, id)")])
 def test_child_rows_cannot_belong_to_another_tenant(name, reference):
     assert reference in _table(name)
 
@@ -51,14 +54,24 @@ def test_the_job_status_is_checked_by_the_database():
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("name", ["documents", "review_events", "deadlines", "jobs"])
+@pytest.mark.parametrize("name", ["documents", "review_events", "deadlines", "jobs", "conversations", "messages",
+                                  "alert_recipients", "alert_log"])
 def test_ordered_tables_have_an_insertion_sequence(name):
     assert "seq BIGINT GENERATED ALWAYS AS IDENTITY" in _table(name)
 
 
 @pytest.mark.offline
+def test_recipients_and_sent_alerts_are_unique_per_tenant():
+    assert "UNIQUE (tenant_id, channel, address)" in _table("alert_recipients")
+    assert "CHECK (channel IN ('email', 'sms'))" in _table("alert_recipients")
+    assert re.search(r"CREATE UNIQUE INDEX IF NOT EXISTS ux_alert_sent_tenant ON alert_log \(tenant_id, deadline_id, "
+                     r"due_date, threshold_days, channel, recipient\) WHERE status = 'sent'", DDL)
+
+
+@pytest.mark.offline
 def test_every_statement_can_run_again():
-    guards = ("CREATE TABLE IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS", "CREATE OR REPLACE FUNCTION",
+    guards = ("CREATE TABLE IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS", "CREATE UNIQUE INDEX IF NOT EXISTS",
+              "CREATE OR REPLACE FUNCTION",
               "CREATE OR REPLACE TRIGGER")
     for statement in pg_schema.STATEMENTS:
         assert statement.lstrip().startswith(guards), statement[:60]

@@ -1,4 +1,5 @@
 """Offline tests: failure paths that used to print() now log, with the same fallback return values."""
+import dataclasses
 import logging
 import sqlite3
 import sys
@@ -8,12 +9,15 @@ import pytest
 from PIL import Image
 
 from app.ai import gemini
+from alerts_support import add_recipient, dispatch_alerts
 from app.alerts import run as alerts_run, store
-from app.alerts.dispatcher import dispatch_alerts
 from app.alerts.notifiers import SmtpEmailNotifier, TwilioSmsNotifier
-from app.alerts.store import add_recipient, get_connection, upsert_deadline
+from app.alerts.store import get_connection, upsert_deadline
 from app.logging_config import APP_LOGGER_NAME
 from app.rag import loader, retriever, vectorstore
+from app.services import alerts as alerts_service
+from app.services.bootstrap import build_default_context
+from app.services.errors import InvalidRecipient
 
 
 def _messages(caplog, logger_name, level):
@@ -121,8 +125,8 @@ def unconfigured_notifiers(monkeypatch):
 
 def _seed_due_soon():
     upsert_deadline("d_log", "m1", "s1", "f1", "Revisione estintori", "2026-10-15", [30, 15, 7], "doc.pdf", 1)
-    add_recipient("r_mail", "email", "audit@example.it")
-    add_recipient("r_sms", "sms", "+390000000000")
+    add_recipient("email", "audit@example.it")
+    add_recipient("sms", "+390000000000")
 
 
 def _alert_log_rows(status=None):
@@ -178,14 +182,17 @@ def test_simulation_recipient_and_body_are_available_at_debug_only(unconfigured_
     assert "+391111111111" in debug and "SMS-DEBUG" in debug
 
 
-def test_add_recipient_failure_logs_exception_and_returns_false(monkeypatch, caplog):
-    def boom():
-        raise sqlite3.OperationalError("database is locked")
+def test_add_recipient_failure_logs_exception_and_is_refused(caplog):
+    class Locked:
+        def add(self, channel, address, *, tenant_id=None):
+            raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(store, "get_connection", boom)
-    with caplog.at_level(logging.ERROR, logger="app.alerts.store"):
-        assert store.add_recipient("r_x", "email", "x@example.it") is False
-    errors = [r for r in caplog.records if r.name == "app.alerts.store" and r.levelno == logging.ERROR]
+    ctx = build_default_context(with_jobs=False)
+    ctx = dataclasses.replace(ctx, repos=dataclasses.replace(ctx.repos, recipients=Locked()))
+    with caplog.at_level(logging.ERROR, logger="app.services.alerts"):
+        with pytest.raises(InvalidRecipient):
+            alerts_service.add_recipient(ctx, "email", "x@example.it")
+    errors = [r for r in caplog.records if r.name == "app.services.alerts" and r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert errors[0].exc_info is not None
     assert "x@example.it" not in errors[0].getMessage()  # no recipient address in the log line

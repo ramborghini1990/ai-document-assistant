@@ -45,6 +45,16 @@ def snapshot(**overrides):
                   "params_json": "{}", "progress_done": 1, "progress_total": 1, "result_json": "{}",
                   "error_code": None, "error_message": None, "created_at": STAMP, "started_at": STAMP,
                   "heartbeat_at": STAMP, "finished_at": STAMP}],
+        "company_profile": [{"tenant_id": "a", "company_name": "Azienda", "vat_number": "IT1", "address": None,
+                             "rsga_name": "", "technical_director": "", "updated_at": LEGACY_STAMP}],
+        "conversations": [{"id": "conv-1", "tenant_id": "a", "user_id": "user-1", "document_id": None,
+                           "created_at": LEGACY_STAMP}],
+        "messages": [{"id": "msg-1", "tenant_id": "a", "conversation_id": "conv-1", "role": "user",
+                      "content": "domanda\x00", "created_at": LEGACY_STAMP}],
+        "alert_recipients": [{"id": "rcp-1", "tenant_id": "a", "channel": "email", "address": "a@b.it", "active": 1}],
+        "alert_log": [{"id": "log-1", "tenant_id": "a", "deadline_id": "dl-1", "due_date": "2027-01-31",
+                       "threshold_days": 7, "channel": "email", "recipient": "a@b.it", "status": "sent",
+                       "error": None, "sent_at": LEGACY_STAMP}],
     }
     base.update(overrides)
     return base
@@ -73,7 +83,7 @@ def codes(issues):
 def test_tables_are_ordered_parents_first():
     assert [t.name for t in mp.TABLES] == [
         "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
-        "deadlines", "jobs"]
+        "deadlines", "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log"]
 
 
 @pytest.mark.offline
@@ -85,7 +95,8 @@ def test_every_target_column_except_seq_is_copied():
     for spec in mp.TABLES:
         (ddl,) = [s for s in STATEMENTS if s.startswith(f"CREATE TABLE IF NOT EXISTS {spec.name} (")]
         declared = set(re.findall(r"^  ([a-z_0-9]+) (?:TEXT|INTEGER|BIGINT|BOOLEAN|BYTEA)", ddl, re.M)) - {"seq"}
-        copied = {"text_utf8" if (spec.name, c.name) == ("document_pages", "text") else c.name for c in spec.columns}
+        stored = dict([mp.BYTEA_COLUMNS[spec.name]]) if spec.name in mp.BYTEA_COLUMNS else {}
+        copied = {stored.get(c.name, c.name) for c in spec.columns}
         assert copied == declared, spec.name
 
 
@@ -93,7 +104,7 @@ def test_every_target_column_except_seq_is_copied():
 def test_a_consistent_source_has_no_problem():
     built = plan()
     assert built.problems == () and built.warnings == ()
-    assert [len(built.rows[t.name]) for t in mp.TABLES] == [1] * 8
+    assert [len(built.rows[t.name]) for t in mp.TABLES] == [1] * len(mp.TABLES)
     assert built.rows["deadlines"][0]["active"] is True
     assert built.rows["users"][0] == {"tenant_id": "a", "id": "user-1", "created_at": LEGACY_STAMP}
 
@@ -292,7 +303,9 @@ def test_a_null_source_document_id_is_never_resolved_by_filename():
 
 @pytest.mark.offline
 def test_a_deadline_linked_to_a_document_of_another_tenant_blocks():
-    built = plan(changed("deadlines", tenant_id="b"))                   # doc-1 belongs to tenant `a`
+    data = changed("deadlines", tenant_id="b")                          # doc-1 belongs to tenant `a`
+    data["alert_log"] = []
+    built = plan(data)
     (problem,) = built.problems
     assert (problem.table, problem.key, problem.code, problem.columns) == (
         "deadlines", "dl-1", "tenant_mismatch", ("source_document_id",))
@@ -301,7 +314,9 @@ def test_a_deadline_linked_to_a_document_of_another_tenant_blocks():
 
 @pytest.mark.offline
 def test_a_deadline_linked_to_a_missing_document_is_copied_as_stored():
-    built = plan(changed("deadlines", tenant_id="b", source_document_id="gone"))
+    data = changed("deadlines", tenant_id="b", source_document_id="gone")
+    data["alert_log"] = []
+    built = plan(data)
     assert built.problems == () and built.rows["deadlines"][0]["source_document_id"] == "gone"
 
 
@@ -349,3 +364,91 @@ def test_user_problems_do_not_expose_the_caller_supplied_user_id():
     built = plan(snapshot(users=[{"id": "mario@example.com", "created_at": None}], documents=[], document_pages=[],
                           extraction_results=[], extraction_records=[], review_events=[], jobs=[]))
     assert built.problems and "mario" not in repr(built.problems)
+
+
+# ----------------------------------------------------------------------------- the once installation-wide tables
+@pytest.mark.offline
+@pytest.mark.parametrize("table", ["company_profile", "conversations", "messages", "alert_recipients", "alert_log"])
+@pytest.mark.parametrize("tenant,code", [(None, "missing_tenant"), ("  ", "blank_tenant")])
+def test_a_row_without_a_tenant_blocks(table, tenant, code):
+    assert (table, code) in codes(plan(changed(table, tenant_id=tenant)).problems)
+
+
+@pytest.mark.offline
+def test_a_differing_target_profile_is_a_conflict():
+    built = plan()
+    target = target_copy(built)
+    target["company_profile"][0]["company_name"] = "Altra"
+    found = mp.compare(built, target)
+    assert [(i.table, i.key, i.code, i.columns) for i in found.conflicts] == [
+        ("company_profile", "a", "differs", ("company_name",))]
+    assert mp.lookup(built, "company_profile").ids == ("a",)
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("data,expected", [
+    (changed("messages", conversation_id="sparita"), ("messages", "orphan")),
+    (changed("messages", tenant_id="b"), ("messages", "tenant_mismatch")),
+    (changed("conversations", user_id="nessuno"), ("conversations", "user_missing"))])
+def test_a_conversation_or_message_without_its_parent_blocks(data, expected):
+    assert expected in codes(plan(data).problems)
+
+
+@pytest.mark.offline
+def test_a_conversation_linked_to_another_tenants_document_blocks():
+    data = changed("conversations", tenant_id="b", document_id="doc-1")
+    data["messages"] = []
+    assert ("conversations", "tenant_mismatch") in codes(plan(data).problems)
+    assert plan(changed("conversations", document_id="mai-esistito")).problems == ()     # legacy link, copied as stored
+
+
+@pytest.mark.offline
+def test_a_conversation_only_user_gets_that_tenant():
+    data = changed("conversations", tenant_id="b", user_id="user-2")
+    data["messages"] = [{**data["messages"][0], "tenant_id": "b"}]
+    data["users"] = [*data["users"], {"id": "user-2", "created_at": LEGACY_STAMP}]
+    built = plan(data)
+    assert built.problems == () and built.users_without_activity == 0
+    assert [u["tenant_id"] for u in built.rows["users"] if u["id"] == "user-2"] == ["b"]
+
+
+@pytest.mark.offline
+def test_a_recipient_flag_becomes_a_boolean_and_an_overdue_threshold_is_kept():
+    built = plan(changed("alert_log", threshold_days=-1))
+    assert built.problems == () and built.rows["alert_log"][0]["threshold_days"] == -1
+    assert built.rows["alert_recipients"][0]["active"] is True
+
+
+@pytest.mark.offline
+def test_a_log_entry_naming_another_tenants_deadline_blocks():
+    (problem,) = plan(changed("alert_log", tenant_id="b")).problems                 # dl-1 belongs to tenant `a`
+    assert (problem.table, problem.key, problem.code, problem.columns) == (
+        "alert_log", "log-1", "tenant_mismatch", ("deadline_id",))
+    assert plan(changed("alert_log", tenant_id="b", deadline_id="sparita")).problems == ()   # kept as stored
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log"])
+def test_an_alert_row_already_in_the_target_under_another_id_is_a_conflict(table):
+    built = plan()
+    target = target_copy(built)
+    target[table][0]["id"] = "altro"
+    found = mp.compare(built, target)
+    (conflict,) = found.conflicts
+    assert (conflict.table, conflict.code) == (table, "already_stored") and "a@b.it" not in repr(conflict)
+
+
+@pytest.mark.offline
+def test_a_failed_attempt_in_the_target_is_not_a_duplicate():
+    built = plan(changed("alert_log", status="failed"))
+    target = target_copy(built)
+    target["alert_log"][0]["id"] = "altro"
+    assert mp.compare(built, target).conflicts == ()
+
+
+@pytest.mark.offline
+def test_the_alert_lookups_also_ask_for_rows_that_would_collide():
+    built = plan()
+    recipients, log = mp.lookup(built, "alert_recipients"), mp.lookup(built, "alert_log")
+    assert (recipients.ids, recipients.scope) == (("rcp-1",), ("a",))
+    assert (log.ids, log.scope) == (("log-1",), ("dl-1",))

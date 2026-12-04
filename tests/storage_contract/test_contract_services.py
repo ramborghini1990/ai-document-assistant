@@ -1,5 +1,5 @@
 """The service layer on each backend, end to end: upload, extraction (also as a job), review, deadlines, alerts and
-removal. Model and vector ports are fakes; the alert recipients and log stay on SQLite in both modes (ADR 0004)."""
+removal. Model and vector ports are fakes."""
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -45,7 +45,7 @@ def test_a_document_goes_from_upload_to_removal(ctx):
     assert [e.field_name for e in events] == ["nominativo_dipendente"]
 
     assert deadlines.sync_deadlines(ctx, [doc]) == 1
-    alerts.add_recipient("email", "qualita@azienda.it")
+    alerts.add_recipient(ctx, "email", "qualita@azienda.it")
     assert alerts.readiness(ctx).n_deadlines == 1
 
     ingestion.remove_document(ctx, doc)

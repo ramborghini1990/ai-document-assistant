@@ -31,6 +31,120 @@ class UserDirectory(Protocol):
         ...
 
 
+# ----------------------------------------------------------------------------- company profile (ADR 0007)
+@dataclass(frozen=True)
+class StoredProfile:
+    """The company data of one tenant (report headers and signatures). Rows copied from the old installation-wide
+    table may hold `None` where nothing was ever written."""
+
+    tenant_id: str
+    company_name: str
+    vat_number: Optional[str]
+    address: Optional[str]
+    rsga_name: Optional[str]
+    technical_director: Optional[str]
+    updated_at: Optional[str]
+
+
+class ProfileRepository(Protocol):
+    def get(self, *, tenant_id: Optional[str] = None) -> Optional[StoredProfile]:
+        """`None` when this tenant never saved a profile."""
+        ...
+
+    def save(self, company_name: str, vat_number: str = "", address: str = "", rsga_name: str = "",
+             technical_director: str = "", *, tenant_id: Optional[str] = None) -> StoredProfile:
+        """Insert or replace the tenant's profile with the values exactly as given (blank is allowed). `ValueError`
+        for a value that is not text."""
+        ...
+
+
+# ----------------------------------------------------------------------------- conversations (ADR 0007)
+@dataclass(frozen=True)
+class StoredConversation:
+    """One chat conversation of a user. `document_id` is only set on rows written before ADR 0007."""
+
+    conversation_id: str
+    tenant_id: str
+    user_id: str
+    created_at: Optional[str]
+    document_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class StoredMessage:
+    message_id: str
+    tenant_id: str
+    conversation_id: str
+    role: str
+    content: str
+    created_at: Optional[str]
+
+
+class ConversationRepository(Protocol):
+    """Conversations and their messages. Messages are only appended; who may read a conversation (its user) is the
+    service's rule."""
+
+    def create(self, user_id: str, *, tenant_id: Optional[str] = None) -> StoredConversation:
+        """A new empty conversation with a fresh uuid4. `NotFound` for an unknown user."""
+        ...
+
+    def get(self, conversation_id: str, *, tenant_id: Optional[str] = None) -> Optional[StoredConversation]: ...
+
+    def add_messages(self, conversation_id: str, messages: Sequence[Tuple[str, str]], *,
+                     tenant_id: Optional[str] = None) -> List[StoredMessage]:
+        """Append `(role, content)` pairs in one transaction, all with the same timestamp: all or none. `ValueError`
+        for a malformed pair (nothing is written) and `NotFound` for an unknown conversation."""
+        ...
+
+    def list_messages(self, conversation_id: str, *, tenant_id: Optional[str] = None) -> List[StoredMessage]:
+        """In the order they were appended. Empty for an unknown conversation."""
+        ...
+
+
+# ----------------------------------------------------------------------------- alert recipients and log (ADR 0007)
+@dataclass(frozen=True)
+class StoredRecipient:
+    recipient_id: str
+    tenant_id: str
+    channel: str
+    address: str
+    active: bool
+
+
+class RecipientRepository(Protocol):
+    """The alert recipients of one tenant. A recipient is `(channel, address)`; removal is a soft delete."""
+
+    def add(self, channel: str, address: str, *, tenant_id: Optional[str] = None) -> StoredRecipient:
+        """Insert, or reactivate the same pair keeping its id. `ValueError` for an unknown channel or a blank address."""
+        ...
+
+    def list_active(self, channel: Optional[str] = None, *,
+                    tenant_id: Optional[str] = None) -> List[StoredRecipient]:
+        """In the order they were first added, optionally of one channel."""
+        ...
+
+    def deactivate(self, recipient_id: str, *, tenant_id: Optional[str] = None) -> bool:
+        """False when the tenant has no active recipient with this id."""
+        ...
+
+    def deactivate_all(self, *, tenant_id: Optional[str] = None) -> int: ...
+
+
+class AlertLogRepository(Protocol):
+    """The outcomes of real send attempts of one tenant. Entries are only appended. A `sent` is unique per tenant,
+    deadline, due date, threshold, channel and recipient."""
+
+    def was_sent(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str, *,
+                 tenant_id: Optional[str] = None) -> bool:
+        """True only for a logged `sent`."""
+        ...
+
+    def record(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str, status: str,
+               *, error: Optional[str] = None, tenant_id: Optional[str] = None) -> None:
+        """`threshold_days` may be negative (overdue). A second `sent` of the same key raises `AlertAlreadySent`."""
+        ...
+
+
 # ----------------------------------------------------------------------------- documents
 @dataclass(frozen=True)
 class StoredDocument:

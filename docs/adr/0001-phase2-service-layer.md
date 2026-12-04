@@ -123,6 +123,10 @@ source. Decided with the user:
 - Limits: the PostgreSQL migration does not copy the legacy table, and a removal on PostgreSQL does not reach the
   SQLite file, where the old page text stays. Dropping the table is a later, separate step.
 
+### Addendum (2026-12-04): the remaining global tables
+The `tenant_id` follow-ups for `conversations`, `messages`, `alert_log`, `alert_recipients` and `company_profile`,
+and the "still global" notes about them, are closed by ADR 0007. `users` (SQLite) and the Chroma collections remain.
+
 ## Findings F1–F16
 See the architecture review document (section 1) for the full table with file:line evidence.
 

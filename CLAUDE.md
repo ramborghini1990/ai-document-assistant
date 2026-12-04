@@ -9,11 +9,12 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 1522 tests green / mypy strict clean on 95 files (4 gate steps).
-- Active phase: **Phase 2** (ADRs `0001`-`0006` in `docs/adr/`). Done: service layer, FastAPI `/v1` (headers are
-  unauthenticated claims), background jobs, PostgreSQL backend and migration (`DATABASE_URL`, default SQLite),
-  connection pool, Chroma server option (`CHROMA_SERVER_URL`), Docker Compose stack; verified on PostgreSQL 16.
-- Next: decide on the unmigrated legacy tables (`extracted_records`, `document_meta`), then cut over the local install.
+  1 fallback / 1736 tests green / mypy strict clean on 102 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001`-`0007` in `docs/adr/`). Done: service layer, FastAPI `/v1` (headers are
+  unauthenticated claims), background jobs, PostgreSQL backend, migration and pool (`DATABASE_URL`, default SQLite),
+  Chroma server option, Docker Compose stack, every relational table tenant-scoped (ADR 0007).
+- Next: try the SQLite upgrade on a copy of the local database, decide on the unmigrated legacy tables
+  (`extracted_records`, `document_meta`), then cut over the local install. Open: authentication, tenant in Chroma.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read phase numbers from it.
 

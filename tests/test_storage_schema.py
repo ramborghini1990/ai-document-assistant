@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from app.alerts.store import ensure_alert_tables, log_alert_result, upsert_deadline
+from app.alerts.store import ensure_alert_tables, upsert_deadline
 from app.database.database import create_document, create_user, init_db
 from app.storage.schema import NEW_TABLES, ensure_storage_tables
 
@@ -118,18 +118,15 @@ def test_legacy_writers_still_work_after_migration_and_are_stamped_by_the_next_e
 
 
 @pytest.mark.offline
-def test_ensure_leaves_alert_log_untouched(legacy_db):
-    log_alert_result("log-1", "dl-1", "2027-01-31", 30, "email", "a@b.it", "simulated")
-    before_cols = _columns(legacy_db, "alert_log")
-    before_rows = _rows(legacy_db, "SELECT * FROM alert_log")
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log"])
+def test_ensure_creates_the_tenant_scoped_alert_tables(legacy_db, table):
+    assert _columns(legacy_db, table) == {}
     ensure_storage_tables()
-    assert _columns(legacy_db, "alert_log") == before_cols
-    assert "tenant_id" not in before_cols
-    assert _rows(legacy_db, "SELECT * FROM alert_log") == before_rows
+    assert _columns(legacy_db, table)["tenant_id"]["notnull"] == 1
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["users", "conversations", "messages", "company_profile", "alert_recipients"])
+@pytest.mark.parametrize("table", ["users"])
 def test_other_legacy_tables_get_no_tenant_column_yet(legacy_db, table):
     ensure_storage_tables()
     assert "tenant_id" not in _columns(legacy_db, table)

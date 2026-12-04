@@ -6,7 +6,7 @@ Differences from the SQLite schema, all on purpose:
   child that belongs to another tenant than its parent. Ids stay globally unique, as in SQLite.
 - `users` is created here (per tenant). Columns that are ordered or compared are `COLLATE "C"`, as SQLite compares them.
 - `seq` replaces SQLite's `rowid` for insertion order.
-- Page text is `BYTEA` (UTF-8): `TEXT` cannot hold the NUL character that some PDFs produce.
+- Page text and message content are `BYTEA` (UTF-8): `TEXT` cannot hold the NUL character that some PDFs produce.
 Timestamps and JSON stay `TEXT`, so values are stored exactly as given.
 """
 from __future__ import annotations
@@ -122,6 +122,57 @@ STATEMENTS: Tuple[str, ...] = (
   finished_at TEXT,
   seq BIGINT GENERATED ALWAYS AS IDENTITY
 )""",
+    """CREATE TABLE IF NOT EXISTS company_profile (
+  tenant_id TEXT NOT NULL PRIMARY KEY,
+  company_name TEXT NOT NULL,
+  vat_number TEXT,
+  address TEXT,
+  rsga_name TEXT,
+  technical_director TEXT,
+  updated_at TEXT
+)""",
+    """CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  document_id TEXT,
+  created_at TEXT,
+  seq BIGINT GENERATED ALWAYS AS IDENTITY,
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id)
+)""",
+    """CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content_utf8 BYTEA NOT NULL,
+  created_at TEXT,
+  seq BIGINT GENERATED ALWAYS AS IDENTITY,
+  FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations (tenant_id, id)
+)""",
+    """CREATE TABLE IF NOT EXISTS alert_recipients (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+  address TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  seq BIGINT GENERATED ALWAYS AS IDENTITY,
+  UNIQUE (tenant_id, channel, address)
+)""",
+    """CREATE TABLE IF NOT EXISTS alert_log (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deadline_id TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  threshold_days BIGINT NOT NULL,
+  channel TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  sent_at TEXT,
+  seq BIGINT GENERATED ALWAYS AS IDENTITY
+)""",
     """CREATE OR REPLACE FUNCTION review_events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'review_events is append-only'; END
 $$""",
@@ -135,6 +186,9 @@ FOR EACH STATEMENT EXECUTE FUNCTION review_events_append_only()""",
     "CREATE INDEX IF NOT EXISTS ix_deadlines_tenant ON deadlines (tenant_id, due_date) WHERE active",
     "CREATE INDEX IF NOT EXISTS ix_deadlines_source_document ON deadlines (tenant_id, source_document_id)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs (tenant_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_messages_conversation ON messages (tenant_id, conversation_id, seq)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_alert_sent_tenant ON alert_log "
+    "(tenant_id, deadline_id, due_date, threshold_days, channel, recipient) WHERE status = 'sent'",
 )
 
 

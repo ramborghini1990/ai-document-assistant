@@ -3,8 +3,9 @@ import json
 
 import pytest
 
+from alerts_support import log_alert, was_sent
 from app.alerts.deadlines import extract_deadlines_from_records, make_deadline_id
-from app.alerts.store import get_active_deadlines, is_alert_already_sent, log_alert_result
+from app.alerts.store import get_active_deadlines
 from app.extraction import extractor
 from app.extraction.pipeline import sync_deadlines_to_db
 from app.extraction.registry import resolve_schema
@@ -48,7 +49,7 @@ def test_review_edit_of_label_field_keeps_deadline_id_and_alert_history(extracte
     before = extract_deadlines_from_records(MODULE, SCHEMA, extracted)
     sync_deadlines_to_db(_payload(extracted), [DOC])
     d = before[0]
-    log_alert_result("log-1", d["id"], d["due_date"], 30, "email", "rsga@example.it", "sent")
+    log_alert(d["id"], d["due_date"], 30, "email", "rsga@example.it", "sent")
 
     # the reviewer fixes the typo "Rosi" -> "Rossi" (a label_field, so it is part of the description)
     schema = resolve_schema(SCHEMA, MODULE)
@@ -67,7 +68,7 @@ def test_review_edit_of_label_field_keeps_deadline_id_and_alert_history(extracte
     assert sorted(r["id"] for r in active) == sorted(x["id"] for x in before)
     assert any("Mario Rossi" in r["description"] for r in active)
     # the threshold already notified is still recognised as sent: no duplicate alert
-    assert is_alert_already_sent(d["id"], d["due_date"], 30, "email", "rsga@example.it") is True
+    assert was_sent(d["id"], d["due_date"], 30, "email", "rsga@example.it") is True
 
 
 @pytest.mark.offline

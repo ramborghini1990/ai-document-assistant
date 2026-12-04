@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 
+from alerts_support import log_alert, was_sent
 from app.alerts import store
 from app.alerts.scanner import scan_deadlines
 from app.database.database import create_user, init_db
@@ -215,10 +216,10 @@ def test_deactivate_missing_rejects_malformed_document_ids(repo, bad):
 def test_deactivate_all_is_tenant_scoped_and_alert_log_is_untouched(repo):
     _up(repo, "dl-1", tenant="t1")
     _up(repo, "dl-2", tenant="t2")
-    store.log_alert_result("log-1", "dl-1", "2027-01-31", 30, "email", "a@b.it", "sent")
+    log_alert("dl-1", "2027-01-31", 30, "email", "a@b.it", "sent", tenant_id="t1")
     assert repo.deactivate_all(tenant_id="t1") == 1
     assert _active_ids(repo, "t1") == [] and _active_ids(repo, "t2") == ["dl-2"]
-    assert store.is_alert_already_sent("dl-1", "2027-01-31", 30, "email", "a@b.it")        # audit history kept
+    assert was_sent("dl-1", "2027-01-31", 30, "email", "a@b.it", tenant_id="t1")           # audit history kept
     assert _scalar("SELECT COUNT(*) FROM deadlines") == 2                                  # soft delete only
 
 
