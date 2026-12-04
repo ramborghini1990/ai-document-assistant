@@ -100,6 +100,36 @@ def test_the_default_context_uses_the_selected_backend(monkeypatch, url, prefix)
 
 
 @pytest.mark.offline
+@pytest.mark.parametrize("url,index", [(None, "ChromaVectorIndex"), (URL, "PgVectorIndex")])
+def test_the_default_context_uses_chroma_without_database_url_and_pgvector_with_it(monkeypatch, url, index):
+    if url:
+        monkeypatch.setenv("DATABASE_URL", url)                    # an unreachable host: nothing may connect yet
+    assert type(bootstrap.build_default_context().index).__name__ == index
+
+
+@pytest.mark.offline
+def test_the_pgvector_index_is_named_after_the_embedding_model_and_shares_the_embedder(monkeypatch):
+    from app.config import GEMINI_EMBEDDING_MODEL
+
+    monkeypatch.setenv("DATABASE_URL", URL)
+    context = bootstrap.build_default_context()
+    assert context.index._model == GEMINI_EMBEDDING_MODEL and context.index._embedder is context.embedder
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("database,chroma,warned", [
+    (URL, "http://chroma:8000", True), (URL, "non-valido", True), (URL, None, False),
+    (None, "http://chroma:8000", False)])
+def test_an_ignored_chroma_url_is_logged(monkeypatch, caplog, database, chroma, warned):
+    for name, value in (("DATABASE_URL", database), ("CHROMA_SERVER_URL", chroma)):
+        if value:
+            monkeypatch.setenv(name, value)
+    with caplog.at_level("WARNING", logger="app.services.bootstrap"):
+        bootstrap.build_default_context()
+    assert any("chroma_server_url_ignored" in r.getMessage() for r in caplog.records) is warned
+
+
+@pytest.mark.offline
 def test_a_context_without_jobs_ignores_the_job_backend(monkeypatch):
     monkeypatch.setenv("JOB_BACKEND", "celery")                    # the alerts CLI must not need a broker
     monkeypatch.setattr(bootstrap, "build_job_queue", lambda *a: pytest.fail("a job queue was built"))

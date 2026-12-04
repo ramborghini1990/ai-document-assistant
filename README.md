@@ -1,7 +1,7 @@
 # AI Document Intelligence & Enterprise Reporting Platform
 ### Production-Grade Multimodal RAG & ISO 14001 Compliance Audit System
 
-An enterprise-ready Document Intelligence platform built with Python, Google Gemini, ChromaDB, and SQLite. The system processes complex heterogeneous corporate documentation (spreadsheets, digital PDFs, scanned files, Word documents, and images), provides grounded cross-document Q&A with page provenance, executes schema-driven compliance extraction with zero hallucination, and generates scoped audit-ready Excel and Word deliverables.
+An enterprise-ready Document Intelligence platform built with Python, Google Gemini, ChromaDB and SQLite (or PostgreSQL with `pgvector`). The system processes complex heterogeneous corporate documentation (spreadsheets, digital PDFs, scanned files, Word documents, and images), provides grounded cross-document Q&A with page provenance, executes schema-driven compliance extraction with zero hallucination, and generates scoped audit-ready Excel and Word deliverables.
 
 ---
 
@@ -93,12 +93,12 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Runtime & Language** | Python 3.12 | Core execution environment |
 | **Frontend UI** | Streamlit | Responsive multi-tenant workspace with CSS theme injections |
 | **LLM & Vision** | Google Gemini 3.6 Flash | Multimodal text generation, Vision OCR, and JSON schema extraction |
-| **Vector Embeddings** | Gemini Embedding 001 | 768-dimensional semantic embeddings |
-| **Vector Store** | ChromaDB | Persistent local vector store configured with Cosine similarity; a Chroma server with `CHROMA_SERVER_URL` |
+| **Vector Embeddings** | Gemini Embedding 001 | Semantic embeddings (the model's default size, 3072 dimensions) |
+| **Vector Store** | ChromaDB, or PostgreSQL `pgvector` | Cosine similarity. By default a persistent local Chroma store (or a Chroma server with `CHROMA_SERVER_URL`); with `DATABASE_URL`, tenant-scoped chunks in PostgreSQL (`pgvector`) |
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1736/1736 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (1830/1830 passing) |
 
 ---
 
@@ -111,7 +111,7 @@ ai-document-assistant/
 ├── api/                        # FastAPI adapter over app/services (/v1 REST, tenant headers, DTOs)
 ├── worker/                     # Celery transport for background jobs
 ├── Dockerfile                  # One image for the UI, the API and the worker
-├── docker-compose.yml          # The six-service stack (ADR 0006)
+├── docker-compose.yml          # The five-service stack (ADR 0006, 0008)
 ├── app/
 │   ├── ai/
 │   │   ├── gemini.py           # Google GenAI SDK client, key rotation & retry backoff
@@ -257,8 +257,17 @@ Set `DATABASE_URL=postgresql://user:password@host:5432/database` (PostgreSQL 14+
 workers; unset means SQLite. Tables are created at startup. **Selecting PostgreSQL copies nothing by itself**: before switching an
 existing install, run `python -m app.storage.migrate --dry-run`, then without the flag, following the cut-over
 procedure in `docs/adr/0005-sqlite-postgres-migration.md`; otherwise the alerts of the deadlines it already holds
-stop. See `docs/adr/0004-postgres-storage.md` (it also gives the command for the opt-in contract tests against a
-real server, verified on PostgreSQL 16).
+stop. See `docs/adr/0004-postgres-storage.md` and, for the opt-in contract tests against a real server,
+`docs/adr/0008-pgvector-index.md`.
+
+**The server needs the `pgvector` extension** (the image `pgvector/pgvector:pg16` has it). The app creates it at
+startup, which needs the right to create extensions; otherwise an administrator runs `CREATE EXTENSION vector;` once in
+the database. Without it the start fails.
+
+With `DATABASE_URL` the document vectors are stored in PostgreSQL, per tenant (`docs/adr/0008-pgvector-index.md`);
+`CHROMA_SERVER_URL` and the `chroma_data/` folder are then ignored. **Existing documents have no vectors there yet**
+(migrated from SQLite, or indexed by an earlier release in Chroma): a question that includes one is refused with a "not
+indexed" message. Until a re-indexing command exists, remove such a document and upload it again.
 
 #### Tenants, alerts and upgrading an existing SQLite file
 Documents, deadlines, the company profile, chat, alert recipients and the alert log belong to a tenant
@@ -281,8 +290,8 @@ The UI, the API and the worker keep a connection pool (per process, `docs/adr/00
 A bad value or an unreachable server stops the start. The pool is never used in SQLite mode or by the command line tools.
 
 ### 4. Run with Docker Compose
-Six services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, one job at a time), `postgres` (16),
-`redis` (7) and `chroma` (1.5.9, the shared vector store).
+Five services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, one job at a time), `postgres` (16 with
+`pgvector`: data and vectors) and `redis` (7).
 
 ```bash
 # in .env: set POSTGRES_PASSWORD, and GEMINI_API_KEY for upload, extraction and chat
@@ -292,7 +301,7 @@ docker compose ps          # wait until every service is "healthy"
 
 The UI is at `http://127.0.0.1:8501`, the API at `http://127.0.0.1:8000/v1` (docs at `/docs`).
 **Neither has authentication.** They are published on localhost only; do not expose them without an authenticating
-gateway and TLS. PostgreSQL, Redis and Chroma are reachable only inside the compose network.
+gateway and TLS. PostgreSQL and Redis are reachable only inside the compose network.
 
 Set in `.env` (compose reads it, and passes every other application setting in it to `ui`, `api` and `worker`):
 
@@ -311,15 +320,27 @@ Set by `docker-compose.yml` for the containers (a value in `.env` does not overr
 | :--- | :--- |
 | `DATABASE_URL` | `postgresql://<user>@postgres:5432/<database>` (no password in the URL) |
 | `PGPASSWORD` | `POSTGRES_PASSWORD`, read by the PostgreSQL client library |
-| `ASSISTANT_DB_PATH` | `/data/assistant.db` (conversations, company profile, alert recipients and log) |
+| `ASSISTANT_DB_PATH` | `/data/assistant.db` (not written while `DATABASE_URL` is set) |
 | `JOB_STAGING_DIR` | `/data/job_staging` (uploads waiting for the worker) |
 | `JOB_BACKEND` | `celery` |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` |
-| `CHROMA_SERVER_URL` | `http://chroma:8000` (unset outside the stack: the local `chroma_data/` folder is used) |
 
-**Data** lives in the named volumes `app_data`, `postgres_data`, `redis_data` and `chroma_data`; it survives
-`docker compose down`. `docker compose down -v` **deletes it**. Back up all four together with the stack stopped.
+**Data** lives in the named volumes `app_data`, `postgres_data` and `redis_data`; it survives
+`docker compose down`. `docker compose down -v` **deletes it**. Back up all three together with the stack stopped.
 A new stack starts empty: moving an existing local install into it is not covered yet.
+
+**Upgrading a stack that ran Chroma:** back up the volumes, then `docker compose up -d --build --remove-orphans`. The
+database volume is reused and the major version stays 16, but `pgvector/pgvector:pg16` is built on an older Debian than
+`postgres:16`, so PostgreSQL logs a *collation version mismatch*. Rebuild the indexes with the application stopped:
+
+```bash
+docker compose stop ui api worker
+docker compose exec postgres psql -U app -d app -c "REINDEX DATABASE app" -c "ALTER DATABASE app REFRESH COLLATION VERSION"
+docker compose up -d
+```
+
+(Use your `POSTGRES_USER` / `POSTGRES_DB` if you changed them.) The old `chroma_data` volume is no longer used and is
+left in place; the documents indexed there need to be uploaded again.
 
 **Alerts** are not scheduled by the stack. Run them from the host's scheduler:
 ```bash
@@ -406,7 +427,8 @@ tests/test_ui_theme.py::test_page_header_shows_official_slogan_and_escapes_tenan
 ## Known Limitations & Future Roadmap (V2)
 
 ### Current Architecture Limitations (MVP Scope)
-* **Single Shared Chroma Collection:** Vector chunks reside in a shared persistent Chroma collection filtered at query-time by session document names.
+* **Single Shared Chroma Collection (SQLite installs):** Vector chunks reside in one persistent Chroma collection filtered at query time by the session's document ids, without a tenant. PostgreSQL installs keep tenant-scoped vectors (`pgvector`).
+* **No re-indexing yet:** documents without vectors in `pgvector` must be uploaded again.
 * **No Authentication:** Tenant and reviewer are unauthenticated claims; the UI runs under the default tenant.
 * **Embedding Batch Size:** Large documents (>100 pages) require external chunk batching during embedding to avoid single-call payload limits.
 

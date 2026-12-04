@@ -31,3 +31,9 @@ def test_the_schema_is_selected_through_the_url_options():
     assert with_search_path("postgresql://h/db", "s1") == "postgresql://h/db?options=-csearch_path%3Ds1"
     assert with_search_path("postgresql://h/db?sslmode=disable", "s1").endswith(
         "?sslmode=disable&options=-csearch_path%3Ds1")
+
+
+@pytest.mark.offline
+def test_the_search_path_includes_the_extension_schema():
+    """The throw-away schema stays first (tables are created there); the pgvector type must still be visible."""
+    assert with_search_path("postgresql://h/db", "s1", "ext") == "postgresql://h/db?options=-csearch_path%3Ds1%2Cext"

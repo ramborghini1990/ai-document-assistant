@@ -101,6 +101,18 @@ def test_every_target_column_except_seq_is_copied():
 
 
 @pytest.mark.offline
+def test_document_chunks_is_the_only_table_the_migration_does_not_copy():
+    """SQLite installs keep their vectors in Chroma, so there is no source table (ADR 0008). Any other new table must
+    be added to the migration."""
+    import re
+
+    from app.storage.pg_schema import STATEMENTS
+
+    created = {m.group(1) for s in STATEMENTS for m in [re.match(r"CREATE TABLE IF NOT EXISTS (\w+)", s)] if m}
+    assert created - {t.name for t in mp.TABLES} == {"document_chunks"}
+
+
+@pytest.mark.offline
 def test_a_consistent_source_has_no_problem():
     built = plan()
     assert built.problems == () and built.warnings == ()

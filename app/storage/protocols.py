@@ -15,6 +15,20 @@ from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue
 
 
+# ----------------------------------------------------------------------------- vector index (ADR 0008)
+@dataclass(frozen=True)
+class ChunkMatch:
+    """One chunk found by a vector search. `filename` is the document's display name; `distance` is the cosine
+    distance (0 = same direction)."""
+
+    document_id: str
+    filename: str
+    page_number: int
+    chunk_index: int
+    text: str
+    distance: float
+
+
 # ----------------------------------------------------------------------------- users
 class UserDirectory(Protocol):
     """The ids that may own documents. Not a sixth data repository: it holds opaque ids only, until SSO / RBAC.

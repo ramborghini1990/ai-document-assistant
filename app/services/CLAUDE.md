@@ -12,7 +12,9 @@ functions, and nothing above this layer touches a repository, the vector index o
   enforces this.
 - Scope is always explicit: a service gets the `document_ids` of the workspace and never lists "everything".
   An empty id list means nothing. Documents are keyed by `document_id`; names are display only.
-- Tenancy: every repository call passes `tenant_id=ctx.tenant_id`.
+- Tenancy: every repository and vector-index call passes `tenant_id=ctx.tenant_id`. The index is Chroma without
+  `DATABASE_URL` and `pgvector` with it (`bootstrap.build_vector_index`, ADR 0008); only the latter isolates tenants.
+  It refuses a search that includes a live document without vectors: never answer from the rest.
 - Store and return: a service never changes a field status, and a derivation never overwrites EXTRACTED / EDITED.
   A record without `source_document_id` is rejected, never stamped by guess.
 - Review saves write the audit events first, then the result (a crash may over-report an edit, never lose one).

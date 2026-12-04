@@ -87,3 +87,8 @@ command line tools and the tests keep one connection per unit of work.
 "What stays on SQLite in PostgreSQL mode" and the default-tenant dispatch rules are superseded by ADR 0007: the five
 tables have PostgreSQL repositories, PostgreSQL mode writes no SQLite file, and every tenant is dispatched to its own
 recipients. The dispatcher no longer has a legacy default source at all.
+
+## Addendum (2026-12-04): vectors
+"Chroma is unchanged" is superseded by ADR 0008: PostgreSQL mode keeps tenant-scoped vectors in `pgvector`, and the
+server needs that extension. For the contract suite use the image `pgvector/pgvector:pg16` (command in ADR 0008) in place
+of the `postgres:16` command above.

@@ -1,0 +1,189 @@
+"""The PostgreSQL chunk store (ADR 0008), offline: validation before any transaction, statement shape and tenant
+filters. Real search behaviour is proved by `tests/storage_contract/` with `TEST_DATABASE_URL`."""
+from contextlib import contextmanager
+
+import pytest
+
+from app.storage.errors import EmbeddingDimensionMismatch, NotFound
+from app.storage.factory import build_postgres_repositories
+from app.storage.pg_vectors import PostgresChunkStore
+
+MODEL = "modello-a"
+LIVE = {"removed_at": None}
+
+
+def _chunk(document_id="d1", text="testo", page=1, **extra):
+    return {"document_id": document_id, "page_number": page, "text": text, **extra}
+
+
+class Cursor:
+    def __init__(self, one=None, many=()):
+        self._one, self._many, self.rowcount = one, list(many), 0
+
+    def fetchone(self):
+        return self._one
+
+    def fetchall(self):
+        return self._many
+
+
+class Session:
+    def __init__(self, *cursors):
+        self.statements = []
+        self._cursors = list(cursors)
+
+    def execute(self, query, params=()):
+        self.statements.append((query, tuple(params)))
+        return self._cursors.pop(0) if self._cursors else Cursor()
+
+    def executemany(self, query, rows):
+        self.statements.append((query, tuple(rows)))
+
+
+def _connect(session, opened):
+    @contextmanager
+    def connect():
+        opened.append(1)
+        yield session
+
+    return connect
+
+
+def _never():
+    raise AssertionError("a connection was opened")
+
+
+INVALID = {
+    "missing id": ([{"page_number": 1, "text": "x"}], [[1.0, 0.0]]),
+    "blank id": ([_chunk(" ")], [[1.0, 0.0]]),
+    "page is text": ([_chunk(page="1")], [[1.0, 0.0]]),
+    "page is bool": ([_chunk(page=True)], [[1.0, 0.0]]),
+    "text missing": ([{"document_id": "d1", "page_number": 1}], [[1.0, 0.0]]),
+    "text empty": ([_chunk(text="")], [[1.0, 0.0]]),
+    "text unencodable": ([_chunk(text="\ud800")], [[1.0, 0.0]]),
+    "chunk not a mapping": (["testo"], [[1.0, 0.0]]),
+    "fewer vectors": ([_chunk(), _chunk()], [[1.0, 0.0]]),
+    "vectors without chunks": ([], [[1.0, 0.0]]),
+    "empty vector": ([_chunk()], [[]]),
+    "vector is text": ([_chunk()], ["[1,0]"]),
+    "component is text": ([_chunk()], [["1", 0.0]]),
+    "component is bool": ([_chunk()], [[True, 0.0]]),
+    "not finite": ([_chunk()], [[float("nan"), 1.0]]),
+    "infinite": ([_chunk()], [[float("inf"), 1.0]]),
+    "all zero": ([_chunk()], [[0.0, 0.0]]),
+    "ragged": ([_chunk(), _chunk()], [[1.0, 0.0], [1.0, 0.0, 0.0]]),
+}
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("case", sorted(INVALID))
+def test_invalid_chunks_open_no_connection(case):
+    chunks, vectors = INVALID[case]
+    with pytest.raises(ValueError):
+        PostgresChunkStore(_never).save(chunks, vectors, model=MODEL)
+
+
+CALLS = {
+    "save": lambda s, **kw: s.save([_chunk()], [[1.0, 0.0]], **kw),
+    "remove_document": lambda s, **kw: s.remove_document("d1", tenant_id=kw["tenant_id"]),
+    "count": lambda s, **kw: s.count("d1", **kw),
+    "unindexed": lambda s, **kw: s.unindexed(["d1"], **kw),
+    "search": lambda s, **kw: s.search([1.0, 0.0], ["d1"], 4, **kw),
+}
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(CALLS))
+def test_a_blank_tenant_is_refused(method):
+    with pytest.raises(ValueError, match="tenant_id"):
+        CALLS[method](PostgresChunkStore(_never), model=MODEL, tenant_id="  ")
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(set(CALLS) - {"remove_document"}))
+def test_a_blank_model_is_refused(method):
+    with pytest.raises(ValueError, match="model"):
+        CALLS[method](PostgresChunkStore(_never), model=" ", tenant_id="t")
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("call", [
+    lambda s: s.search([1.0], ["d1", ""], 4, model=MODEL), lambda s: s.search([1.0], "d1", 4, model=MODEL),
+    lambda s: s.search([1.0], ["d1"], 0, model=MODEL), lambda s: s.search([0.0], ["d1"], 4, model=MODEL),
+    lambda s: s.remove_document(" "), lambda s: s.count("", model=MODEL),
+    lambda s: s.unindexed([None], model=MODEL)])
+def test_an_invalid_scope_or_query_opens_no_connection(call):
+    with pytest.raises(ValueError):
+        call(PostgresChunkStore(_never))
+
+
+@pytest.mark.offline
+def test_an_empty_scope_opens_no_connection():
+    store = PostgresChunkStore(_never)
+    assert store.search([1.0], [], 4, model=MODEL) == [] and store.unindexed([], model=MODEL) == ()
+    assert store.save([], [], model=MODEL) == 0
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("method", sorted(CALLS))
+def test_every_statement_filters_by_tenant(method):
+    session = Session(Cursor(one=LIVE if method == "save" else {"found": 0}))
+    CALLS[method](PostgresChunkStore(_connect(session, [])), **({"tenant_id": "t"} if method == "remove_document"
+                                                               else {"tenant_id": "t", "model": MODEL}))
+    assert session.statements
+    for query, params in session.statements:
+        if query.startswith("INSERT"):
+            assert all(row[0] == "t" for row in params)
+        elif "pg_advisory_xact_lock" in query:
+            assert params == ("t", MODEL)
+        else:
+            assert "tenant_id = %s" in query and "t" in params and query.count("%s") == len(params), query
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("row", [None, {"removed_at": "2026-12-04T10:00:00+00:00"}])
+def test_saving_for_a_missing_or_removed_document_writes_nothing(row):
+    session = Session(Cursor(one=row))
+    with pytest.raises(NotFound):
+        PostgresChunkStore(_connect(session, [])).save([_chunk()], [[1.0, 0.0]], model=MODEL, tenant_id="t")
+    assert [q for q, _ in session.statements if not q.startswith("SELECT")] == []
+
+
+@pytest.mark.offline
+def test_a_dimension_that_differs_from_the_stored_one_inserts_nothing():
+    session = Session(Cursor(one=LIVE), Cursor(), Cursor(), Cursor(one={"dimension": 3}))
+    with pytest.raises(EmbeddingDimensionMismatch, match="3.*2|2.*3"):
+        PostgresChunkStore(_connect(session, [])).save([_chunk()], [[1.0, 0.0]], model=MODEL)
+    assert not any(q.startswith("INSERT") for q, _ in session.statements)
+
+
+@pytest.mark.offline
+def test_the_dimension_check_runs_under_a_lock_on_tenant_and_model():
+    session = Session(Cursor(one=LIVE))
+    PostgresChunkStore(_connect(session, [])).save([_chunk()], [[1.0, 0.0]], model=MODEL, tenant_id="t")
+    queries = [q for q, _ in session.statements]
+    (lock,) = [i for i, q in enumerate(queries) if "pg_advisory_xact_lock(hashtext(%s), hashtext(%s))" in q]
+    assert session.statements[lock][1] == ("t", MODEL)
+    assert lock < next(i for i, q in enumerate(queries) if "vector_dims" in q)
+
+
+@pytest.mark.offline
+def test_chunks_are_numbered_per_document_in_input_order_and_saved_in_one_transaction():
+    session, opened = Session(Cursor(one=LIVE), Cursor(one=LIVE)), []
+    chunks = [_chunk("b", "uno"), _chunk("a", "due", page=2), _chunk("b", "tre\x00", page=3)]
+    saved = PostgresChunkStore(_connect(session, opened)).save(chunks, [[1, 0], [0.0, 1.0], [0.5, 0.5]], model=MODEL,
+                                                             tenant_id="t")
+    assert saved == 3 and opened == [1]
+    assert [p[0] for q, p in session.statements if "FOR UPDATE" in q] == ["a", "b"]           # one lock order
+    (query, rows), = [(q, p) for q, p in session.statements if q.startswith("INSERT")]
+    assert "%s::vector" in query
+    assert rows == (("t", "b", MODEL, 0, 1, b"uno", "[1.0,0.0]"), ("t", "a", MODEL, 0, 2, b"due", "[0.0,1.0]"),
+                    ("t", "b", MODEL, 1, 3, b"tre\x00", "[0.5,0.5]"))
+
+
+@pytest.mark.offline
+def test_mark_removed_deletes_chunks_in_the_same_transaction():
+    session, opened = Session(Cursor(one={"removed_at": None})), []
+    build_postgres_repositories(connect=_connect(session, opened)).documents.mark_removed("d1", tenant_id="t")
+    (delete,) = [(q, p) for q, p in session.statements if "DELETE FROM document_chunks" in q]
+    assert "WHERE document_id = %s AND tenant_id = %s" in delete[0] and delete[1] == ("d1", "t") and opened == [1]

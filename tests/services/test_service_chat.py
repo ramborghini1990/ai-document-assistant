@@ -130,3 +130,12 @@ def test_a_failed_save_leaves_neither_message(ctx, fakes, conversation, upload, 
     with pytest.raises(ValueError):
         chat.answer_question(ctx, conversation, "domanda", [a.document_id])
     assert chat.history(ctx, conversation) == []
+
+
+@pytest.mark.offline
+def test_retrieval_passes_the_context_tenant_to_the_index(other_tenant, fakes, upload):
+    theirs = upload("t.pdf", "terzo", context=other_tenant)
+    conversation = chat.start_session(other_tenant)[1]
+    fakes.index.tenants.clear()
+    chat.answer_question(other_tenant, conversation, "importo", [theirs.document_id])
+    assert fakes.index.tenants == [("retrieve", "tenant-b")]

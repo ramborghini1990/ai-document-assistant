@@ -85,9 +85,31 @@ def refusal_reason(test_url: str, live_url: Optional[str]) -> Optional[str]:
     return None
 
 
-def with_search_path(url: str, schema: str) -> str:
+def with_search_path(url: str, schema: str, *also: str) -> str:
     separator = "&" if urlsplit(url).query else "?"
-    return f"{url}{separator}options={quote(f'-csearch_path={schema}', safe='')}"
+    return f"{url}{separator}options={quote(f'-csearch_path={",".join((schema, *also))}', safe='')}"
+
+
+#: Where the suite installs pgvector when the test database does not have it yet (outside the throw-away schemas, which
+#: are dropped with everything in them).
+EXTENSION_SCHEMA = "contract_ext"
+
+
+def extension_schema(url: str) -> str:
+    """The schema that holds the pgvector extension of the test database; installs it when it is missing. The server
+    must provide pgvector (image `pgvector/pgvector:pg16`)."""
+    import psycopg
+    from psycopg import sql
+
+    find = ("SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
+            "WHERE e.extname = 'vector'")
+    with psycopg.connect(url, autocommit=True) as admin:
+        found = admin.execute(find).fetchone()
+        if found is not None:
+            return str(found[0])
+        admin.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(EXTENSION_SCHEMA)))
+        admin.execute(sql.SQL("CREATE EXTENSION vector WITH SCHEMA {}").format(sql.Identifier(EXTENSION_SCHEMA)))
+    return EXTENSION_SCHEMA
 
 
 @contextmanager
@@ -96,11 +118,12 @@ def throwaway_schema(url: str) -> Iterator[str]:
     import psycopg
     from psycopg import sql
 
+    extension = extension_schema(url)
     name = f"contract_{uuid.uuid4().hex}"
     with psycopg.connect(url, autocommit=True) as admin:
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
     try:
-        yield with_search_path(url, name)
+        yield with_search_path(url, name, extension)
     finally:
         with psycopg.connect(url, autocommit=True) as admin:
             admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))

@@ -90,3 +90,6 @@ run.
 - New table names for SQLite instead of a rebuild: SQLite and PostgreSQL would differ.
 - Alerting every tenant in one CLI run: it needs a cross-tenant listing, which the storage contract forbids.
 - Giving old alert log rows to the default tenant only: a `sent` of another tenant's deadline would be sent again.
+
+## Addendum (2026-12-04): vectors
+The Chroma tenancy gap is closed for PostgreSQL installs by ADR 0008; it remains for SQLite installs.

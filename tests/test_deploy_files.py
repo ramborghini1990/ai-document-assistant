@@ -1,4 +1,4 @@
-"""The container stack (ADR 0006), checked by reading its files: no Docker needed. That the stack really starts is a
+"""The container stack (ADR 0006, ADR 0008), checked by reading its files: no Docker needed. That the stack really starts is a
 manual smoke test (`worker/CLAUDE.md`)."""
 import re
 from pathlib import Path
@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.config import get_chroma_server, get_database_url
+from app.config import get_database_url
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_SERVICES = ("ui", "api", "worker")
-BACKING_SERVICES = ("postgres", "redis", "chroma")
+BACKING_SERVICES = ("postgres", "redis")
 
 
 def _text(name: str) -> str:
@@ -32,7 +32,7 @@ def _lines(name: str):
 
 
 @pytest.mark.offline
-def test_the_stack_has_exactly_the_six_services(services):
+def test_the_stack_has_exactly_the_five_services(services):
     assert set(services) == set(APP_SERVICES + BACKING_SERVICES)
 
 
@@ -52,7 +52,7 @@ def test_services_start_in_dependency_order(services):
 
 
 @pytest.mark.offline
-def test_database_broker_and_vector_ports_are_not_published(services):
+def test_database_and_broker_ports_are_not_published(services):
     for name in BACKING_SERVICES + ("worker",):
         assert "ports" not in services[name], name
 
@@ -88,18 +88,16 @@ def test_app_services_share_the_data_volume_and_backend_settings(services, monke
     assert environment["ASSISTANT_DB_PATH"].startswith("/data/") and environment["JOB_STAGING_DIR"].startswith("/data/")
     assert environment["JOB_BACKEND"] == "celery" and environment["CELERY_BROKER_URL"] == "redis://redis:6379/0"
     monkeypatch.setenv("DATABASE_URL", re.sub(r"\$\{[^:}]*:-([^}]*)\}", r"\1", environment["DATABASE_URL"]))
-    monkeypatch.setenv("CHROMA_SERVER_URL", environment["CHROMA_SERVER_URL"])
-    assert get_database_url().endswith("@postgres:5432/app")               # the application accepts both values
-    assert get_chroma_server() == ("chroma", 8000, False)
+    assert get_database_url().endswith("@postgres:5432/app")               # the application accepts the value
+    assert "CHROMA_SERVER_URL" not in environment                          # vectors live in the database (ADR 0008)
 
 
 @pytest.mark.offline
 def test_backing_services_keep_their_data_on_named_volumes(compose, services):
-    mounts = {"postgres": "postgres_data:/var/lib/postgresql/data", "redis": "redis_data:/data",
-              "chroma": "chroma_data:/data"}
+    mounts = {"postgres": "postgres_data:/var/lib/postgresql/data", "redis": "redis_data:/data"}
     for name, mount in mounts.items():
         assert services[name]["volumes"] == [mount], name
-    assert set(compose["volumes"]) == {"app_data", "postgres_data", "redis_data", "chroma_data"}
+    assert set(compose["volumes"]) == {"app_data", "postgres_data", "redis_data"}
     assert "--appendonly" in services["redis"]["command"]
 
 
@@ -118,12 +116,15 @@ def test_no_service_dispatches_alerts_on_a_schedule(services):
 
 
 @pytest.mark.offline
-def test_images_are_pinned_and_chroma_matches_the_client(services):
-    assert services["postgres"]["image"] == "postgres:16"
+def test_images_are_pinned_and_no_chroma_server_is_started(services):
     assert re.fullmatch(r"redis:7[.\w-]*", services["redis"]["image"])
-    (client,) = [line.split("==")[1] for line in _lines("requirements.txt") if line.startswith("chromadb==")]
-    assert services["chroma"]["image"] == f"chromadb/chroma:{client}"
+    assert not any("chroma" in str(s.get("image", "")) for s in services.values())
     assert "psycopg-pool==3.3.3" in _lines("requirements.txt")
+
+
+@pytest.mark.offline
+def test_the_database_image_provides_pgvector(services):
+    assert services["postgres"]["image"] == "pgvector/pgvector:pg16"           # PostgreSQL 16 with the extension
 
 
 @pytest.mark.offline
@@ -154,6 +155,6 @@ def test_every_compose_variable_is_documented_in_the_readme(services):
     for service in services.values():
         names.update(service.get("environment", {}))
     readme = _text("README.md")
-    assert {"POSTGRES_PASSWORD", "BIND_ADDRESS", "CHROMA_SERVER_URL"} <= names
+    assert {"POSTGRES_PASSWORD", "BIND_ADDRESS"} <= names
     for name in sorted(names | {"DB_POOL_MIN_SIZE", "DB_POOL_MAX_SIZE", "DB_POOL_TIMEOUT_SECONDS", "GEMINI_API_KEY"}):
         assert f"`{name}`" in readme, f"{name} is not documented in README.md"

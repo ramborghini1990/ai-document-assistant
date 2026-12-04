@@ -9,19 +9,20 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.6. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 1736 tests green / mypy strict clean on 102 files (4 gate steps).
-- Active phase: **Phase 2** (ADRs `0001`-`0007` in `docs/adr/`). Done: service layer, FastAPI `/v1` (headers are
-  unauthenticated claims), background jobs, PostgreSQL backend, migration and pool (`DATABASE_URL`, default SQLite),
-  Chroma server option, Docker Compose stack, every relational table tenant-scoped (ADR 0007).
-- Next: try the SQLite upgrade on a copy of the local database, decide on the unmigrated legacy tables
-  (`extracted_records`, `document_meta`), then cut over the local install. Open: authentication, tenant in Chroma.
+  1 fallback / 1830 tests green / mypy strict clean on 103 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001`-`0008`). Done: service layer, FastAPI `/v1` (headers are unauthenticated
+  claims), jobs, PostgreSQL (`DATABASE_URL`, default SQLite) with migration, pool and tenant-scoped tables and vectors
+  (`pgvector`; Chroma without `DATABASE_URL`), Docker Compose stack.
+- Next: re-index existing documents into `pgvector`, try the SQLite upgrade on a copy of the local database, decide on
+  `extracted_records` / `document_meta`, then cut over. Open: authentication, tenant in Chroma (SQLite installs).
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read phase numbers from it.
 
 ## 2. Commands
 - Full gate (must exit 0 before any task is done): `python check_health.py`
 - Fast suite: `python -m pytest -q -p no:cacheprovider`
-- Real PostgreSQL contract leg (opt-in): set `TEST_DATABASE_URL`, run `python -m pytest tests/storage_contract -q`.
+- Real PostgreSQL contract leg (opt-in): set `TEST_DATABASE_URL` (a `pgvector/pgvector:pg16` server), run
+  `python -m pytest tests/storage_contract -q`.
 - SQLite → PostgreSQL cut-over: `python -m app.storage.migrate --dry-run`, then without the flag (procedure: ADR 0005).
 - One file: `python -m pytest tests/test_pipeline.py -q -p no:cacheprovider`
 - Setup: `pip install -r requirements-dev.txt` (runtime pins live in `requirements.txt`; tools in the dev file).

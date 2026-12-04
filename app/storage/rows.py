@@ -8,7 +8,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol
 
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue, Record
-from app.storage.protocols import (ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
+from app.storage.protocols import (ChunkMatch, ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
                                    StoredMessage, StoredProfile, StoredRecipient)
 
 DOCUMENT_COLUMNS = "id, tenant_id, user_id, filename, uploaded_at, removed_at"
@@ -40,6 +40,14 @@ def to_document(row: Row) -> StoredDocument:
     return StoredDocument(
         document_id=str(row["id"]), tenant_id=str(row["tenant_id"]), user_id=str(row["user_id"]),
         filename=str(row["filename"]), uploaded_at=str(row["uploaded_at"]), removed_at=_text(row["removed_at"]),
+    )
+
+
+def to_chunk_match(row: Row, text: str) -> ChunkMatch:
+    """`text` is passed apart, as for messages."""
+    return ChunkMatch(
+        document_id=str(row["document_id"]), filename=str(row["filename"]), page_number=int(row["page_number"]),
+        chunk_index=int(row["chunk_index"]), text=text, distance=float(row["distance"]),
     )
 
 

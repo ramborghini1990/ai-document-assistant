@@ -25,6 +25,15 @@ class AlertAlreadySent(StorageError):
     """A `sent` entry for this deadline, due date, threshold, channel and recipient is already logged."""
 
 
+class EmbeddingDimensionMismatch(StorageError):
+    """New vectors have another dimension than the ones stored for this embedding model. Nothing was written."""
+
+
+class DocumentsNotIndexed(StorageError):
+    """Live documents of the search scope hold no vectors of the configured embedding model. The search is refused: an
+    answer from the other documents only would look complete."""
+
+
 class MigrationError(StorageError):
     """The data migration cannot run, or had to be undone (ADR 0005). No row was written."""
 

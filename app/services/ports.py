@@ -24,15 +24,19 @@ class Embedder(Protocol):
 
 
 class VectorIndex(Protocol):
-    def add_chunks(self, chunks: Sequence[Chunk], embeddings: Sequence[Sequence[float]]) -> int: ...
+    """`tenant_id=None` means the configured default tenant; a blank value raises (ADR 0008)."""
 
-    def remove_document(self, document_id: str) -> None:
+    def add_chunks(self, chunks: Sequence[Chunk], embeddings: Sequence[Sequence[float]], *,
+                   tenant_id: Optional[str] = None) -> int: ...
+
+    def remove_document(self, document_id: str, *, tenant_id: Optional[str] = None) -> None:
         """Delete the chunks of this upload id only. Never by file name."""
         ...
 
-    def count_chunks(self, document_id: str) -> int: ...
+    def count_chunks(self, document_id: str, *, tenant_id: Optional[str] = None) -> int: ...
 
-    def retrieve(self, query: str, document_ids: Sequence[str], top_k: int) -> List[Chunk]:
+    def retrieve(self, query: str, document_ids: Sequence[str], top_k: int, *,
+                 tenant_id: Optional[str] = None) -> List[Chunk]:
         """Most relevant chunks restricted to these upload ids. An empty id list returns nothing."""
         ...
 

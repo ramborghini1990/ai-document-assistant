@@ -8,7 +8,7 @@ from app.storage import pg_schema
 
 TABLES = ("users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
           "deadlines", "jobs", "company_profile",
-          "conversations", "messages", "alert_recipients", "alert_log")
+          "conversations", "messages", "alert_recipients", "alert_log", "document_chunks")
 DDL = "\n".join(pg_schema.STATEMENTS)
 
 
@@ -36,7 +36,8 @@ def test_every_table_has_a_mandatory_tenant(name):
     ("extraction_records", "REFERENCES extraction_results (tenant_id, document_id, schema_name) ON DELETE CASCADE"),
     ("review_events", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)"),
     ("conversations", "FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id)"),
-    ("messages", "FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations (tenant_id, id)")])
+    ("messages", "FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations (tenant_id, id)"),
+    ("document_chunks", "FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)")])
 def test_child_rows_cannot_belong_to_another_tenant(name, reference):
     assert reference in _table(name)
 
@@ -46,6 +47,21 @@ def test_review_events_reject_update_delete_and_truncate():
     assert "RAISE EXCEPTION 'review_events is append-only'" in DDL
     assert re.search(r"BEFORE UPDATE OR DELETE ON review_events\s+FOR EACH ROW", DDL)
     assert re.search(r"BEFORE TRUNCATE ON review_events\s+FOR EACH STATEMENT", DDL)
+
+
+@pytest.mark.offline
+def test_the_vector_extension_is_created_before_the_chunk_table():
+    statements = list(pg_schema.STATEMENTS)
+    extension = statements.index("CREATE EXTENSION IF NOT EXISTS vector")
+    assert extension < statements.index(next(s for s in statements if "document_chunks (" in s))
+
+
+@pytest.mark.offline
+def test_a_chunk_row_names_its_embedding_model_and_has_no_fixed_dimension():
+    """A model change is a new collection (never mixed); the DDL is not tied to one model's dimension (ADR 0008)."""
+    ddl = _table("document_chunks")
+    assert "embedding_model TEXT NOT NULL" in ddl and "embedding vector NOT NULL" in ddl
+    assert "PRIMARY KEY (document_id, embedding_model, chunk_index)" in ddl and "text_utf8 BYTEA NOT NULL" in ddl
 
 
 @pytest.mark.offline
@@ -70,7 +86,7 @@ def test_recipients_and_sent_alerts_are_unique_per_tenant():
 
 @pytest.mark.offline
 def test_every_statement_can_run_again():
-    guards = ("CREATE TABLE IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS", "CREATE UNIQUE INDEX IF NOT EXISTS",
+    guards = ("CREATE EXTENSION IF NOT EXISTS", "CREATE TABLE IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS", "CREATE UNIQUE INDEX IF NOT EXISTS",
               "CREATE OR REPLACE FUNCTION",
               "CREATE OR REPLACE TRIGGER")
     for statement in pg_schema.STATEMENTS:

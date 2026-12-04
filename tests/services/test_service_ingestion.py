@@ -130,3 +130,20 @@ def test_list_workspace_skips_removed_and_foreign_documents(ctx, other_tenant, u
     remove_document(ctx, gone.document_id)
     theirs = upload("t.pdf", "terzo", context=other_tenant)
     assert [d.name for d in list_workspace(ctx, [mine.document_id, gone.document_id, theirs.document_id])] == ["a.pdf"]
+
+
+# ----------------------------------------------------------------------------- tenancy of the vector index (ADR 0008)
+@pytest.mark.offline
+def test_ingestion_counting_and_removal_pass_the_context_tenant_to_the_index(other_tenant, fakes, upload):
+    theirs = upload("t.pdf", "terzo", context=other_tenant)
+    list_workspace(other_tenant, [theirs.document_id])
+    remove_document(other_tenant, theirs.document_id)
+    assert fakes.index.tenants == [("add", "tenant-b"), ("count", "tenant-b"), ("remove", "tenant-b")]
+
+
+@pytest.mark.offline
+def test_the_ingestion_rollback_passes_the_context_tenant_to_the_index(other_tenant, fakes):
+    fakes.index.fail_add = True
+    with pytest.raises(RuntimeError, match="index unavailable"):
+        ingest_document(other_tenant, _file(), "fattura.pdf")
+    assert fakes.index.tenants == [("add", "tenant-b"), ("remove", "tenant-b")]

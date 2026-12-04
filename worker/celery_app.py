@@ -8,8 +8,8 @@ Settings that matter (ADR 0003):
 - `acks_late` + `reject_on_worker_lost`: a message is acknowledged after the job ran, so a killed worker's job is
   redelivered; `jobs.run_job` claims a job with a compare-and-set, so a redelivery cannot run the work twice.
 - No result backend (`task_ignore_result`): job state and errors live in the tenant-scoped `jobs` table.
-- One process, one job at a time (`worker_concurrency=1`, `prefetch=1`): Chroma's persistent client is not built for several
-  writing processes. Raise it only after the vector store moves to a server.
+- One process, one job at a time (`worker_concurrency=1`, `prefetch=1`): Chroma's persistent client (SQLite installs) is
+  not built for several writing processes. Raising it with a vector server or `pgvector` (ADR 0008) was not examined.
 """
 from __future__ import annotations
 

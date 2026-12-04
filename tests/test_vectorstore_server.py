@@ -2,7 +2,7 @@
 `CHROMA_SERVER_URL` is set. No client is really built: the two constructors are recording doubles."""
 import pytest
 
-from app.config import get_chroma_server
+from app.config import get_chroma_server, is_chroma_server_set
 from app.rag import vectorstore
 
 
@@ -56,3 +56,13 @@ def test_an_unreachable_server_is_an_error_and_never_falls_back_to_local_disk(cl
     with pytest.raises(ConnectionError):
         vectorstore.get_or_create_collection()
     assert clients == []
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("value,expected", [(None, False), ("", True), ("non-valido", True),
+                                            ("http://chroma:8000", True)])
+def test_whether_the_server_variable_is_set_never_depends_on_its_value(monkeypatch, value, expected):
+    """For the "ignored" warning of PostgreSQL installs (ADR 0008): a malformed value must not stop them."""
+    if value is not None:
+        monkeypatch.setenv("CHROMA_SERVER_URL", value)
+    assert is_chroma_server_set() is expected

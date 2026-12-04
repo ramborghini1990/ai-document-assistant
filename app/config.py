@@ -68,6 +68,11 @@ def get_chroma_server() -> Optional[Tuple[str, int, bool]]:
     return host, port, parts.scheme == "https"
 
 
+def is_chroma_server_set() -> bool:
+    """Whether `CHROMA_SERVER_URL` is set at all, valid or not: PostgreSQL installs ignore it and say so (ADR 0008)."""
+    return os.getenv("CHROMA_SERVER_URL") is not None
+
+
 # --- PostgreSQL connection pool (ADR 0006). Used by long-running processes only; read on every call. ---
 def _whole_number_env(name: str, default: int, minimum: int) -> int:
     value = os.getenv(name)

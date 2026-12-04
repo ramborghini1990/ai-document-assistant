@@ -1,12 +1,17 @@
 """PostgreSQL DDL (ADR 0004). `ensure_postgres_tables()` is idempotent and runs as one transaction under an advisory
-lock, so processes that start together cannot race. PostgreSQL 14 or newer (`CREATE OR REPLACE TRIGGER`).
+lock, so processes that start together cannot race. PostgreSQL 14 or newer (`CREATE OR REPLACE TRIGGER`) with the
+`pgvector` extension available (ADR 0008): the connecting role must be allowed to create it, or an administrator must
+have created it already. A server without it fails the whole setup.
 
 Differences from the SQLite schema, all on purpose:
 - `tenant_id` is mandatory everywhere, and child rows reference `(tenant_id, id)`, so the database itself rejects a
   child that belongs to another tenant than its parent. Ids stay globally unique, as in SQLite.
 - `users` is created here (per tenant). Columns that are ordered or compared are `COLLATE "C"`, as SQLite compares them.
 - `seq` replaces SQLite's `rowid` for insertion order.
-- Page text and message content are `BYTEA` (UTF-8): `TEXT` cannot hold the NUL character that some PDFs produce.
+- Page text, chunk text and message content are `BYTEA` (UTF-8): `TEXT` cannot hold the NUL character that some PDFs
+  produce.
+- `document_chunks` (the vector index, ADR 0008) has no SQLite counterpart: SQLite installs keep vectors in Chroma. Its
+  `embedding` column has no fixed dimension; rows are separated by `embedding_model`.
 Timestamps and JSON stay `TEXT`, so values are stored exactly as given.
 """
 from __future__ import annotations
@@ -173,6 +178,18 @@ STATEMENTS: Tuple[str, ...] = (
   sent_at TEXT,
   seq BIGINT GENERATED ALWAYS AS IDENTITY
 )""",
+    "CREATE EXTENSION IF NOT EXISTS vector",
+    """CREATE TABLE IF NOT EXISTS document_chunks (
+  tenant_id TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  embedding_model TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  page_number BIGINT NOT NULL,
+  text_utf8 BYTEA NOT NULL,
+  embedding vector NOT NULL,
+  PRIMARY KEY (document_id, embedding_model, chunk_index),
+  FOREIGN KEY (tenant_id, document_id) REFERENCES documents (tenant_id, id)
+)""",
     """CREATE OR REPLACE FUNCTION review_events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'review_events is append-only'; END
 $$""",
@@ -187,6 +204,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION review_events_append_only()""",
     "CREATE INDEX IF NOT EXISTS ix_deadlines_source_document ON deadlines (tenant_id, source_document_id)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs (tenant_id, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_messages_conversation ON messages (tenant_id, conversation_id, seq)",
+    "CREATE INDEX IF NOT EXISTS ix_document_chunks_scope ON document_chunks (tenant_id, document_id, embedding_model)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_alert_sent_tenant ON alert_log "
     "(tenant_id, deadline_id, due_date, threshold_days, channel, recipient) WHERE status = 'sent'",
 )

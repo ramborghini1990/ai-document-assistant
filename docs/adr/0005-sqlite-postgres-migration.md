@@ -82,3 +82,8 @@ ids and timestamps (`record_edits`, `save_result`, `jobs.create`). The SQLite `u
 ADR 0007 adds `company_profile`, `conversations`, `messages`, `alert_recipients` and `alert_log` to the scope, with
 their blockers. Message content is converted to `BYTEA` like page text, and `alert_recipients.active` to boolean.
 Step 7 of the procedure changes: nothing is left to read from the SQLite file; keep it as a backup.
+
+## Addendum (2026-12-04): vectors are not migrated
+Since ADR 0008 the target needs `pgvector`, and PostgreSQL mode no longer reads Chroma: migrated documents have no
+vectors and a question about them is refused. "`document_id` is unchanged, so the chunks still belong to their documents"
+no longer holds. Re-indexing from `document_pages` is the agreed follow-up, to be done before a real cut-over.

@@ -59,7 +59,7 @@ def ingest_document(ctx: ServiceContext, file: object, name: str, on_step: Optio
     try:
         ctx.repos.documents.save_pages(document_id, pages, tenant_id=ctx.tenant_id)
         step(0.85, f"{len(chunks)} segmenti - salvataggio nell'indice")
-        ctx.index.add_chunks(chunks, embeddings)
+        ctx.index.add_chunks(chunks, embeddings, tenant_id=ctx.tenant_id)
     except Exception:
         _roll_back(ctx, document_id)
         raise
@@ -69,7 +69,7 @@ def ingest_document(ctx: ServiceContext, file: object, name: str, on_step: Optio
 def _roll_back(ctx: ServiceContext, document_id: str) -> None:
     """Best effort and never masks the original error: the next listing simply does not show the document."""
     try:
-        ctx.index.remove_document(document_id)
+        ctx.index.remove_document(document_id, tenant_id=ctx.tenant_id)
     except Exception:  # noqa: BLE001
         logger.warning("rollback_index_failed document_id=%s", document_id, exc_info=True)
     try:
@@ -85,7 +85,7 @@ def remove_document(ctx: ServiceContext, document_id: str) -> None:
     if ctx.repos.documents.get(document_id, tenant_id=ctx.tenant_id) is None:
         raise NotFound(f"document {document_id!r} not found")
     ctx.repos.deadlines.deactivate_for_document(document_id, tenant_id=ctx.tenant_id)
-    ctx.index.remove_document(document_id)
+    ctx.index.remove_document(document_id, tenant_id=ctx.tenant_id)
     ctx.repos.documents.mark_removed(document_id, tenant_id=ctx.tenant_id)
 
 
@@ -111,7 +111,7 @@ def list_workspace(ctx: ServiceContext, document_ids: Sequence[str]) -> List[Doc
             continue
         out.append(DocumentRef(
             document_id=stored.document_id, name=stored.filename,
-            chunks=ctx.index.count_chunks(document_id),
+            chunks=ctx.index.count_chunks(document_id, tenant_id=ctx.tenant_id),
             pages=tuple(ctx.repos.documents.get_pages(document_id, tenant_id=ctx.tenant_id)),
             status=READY,
         ))

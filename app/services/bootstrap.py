@@ -1,4 +1,4 @@
-"""Composition root: wires the real repositories and the legacy model / vector adapters.
+"""Composition root: wires the real repositories and the model / vector adapters.
 
 The UI (and later FastAPI `deps.py`) call `ensure_schema()` on every start and build the context once.
 """
@@ -7,22 +7,26 @@ from __future__ import annotations
 import dataclasses
 import functools
 import importlib
+import logging
 from typing import Callable, List, Optional
 
 from app.alerts.store import ensure_alert_tables
-from app.config import (get_database_url, get_job_backend, get_job_queue_ttl_seconds, get_job_stale_seconds,
-                        get_job_staging_dir)
+from app.config import (GEMINI_EMBEDDING_MODEL, get_database_url, get_job_backend, get_job_queue_ttl_seconds,
+                        get_job_stale_seconds, get_job_staging_dir, is_chroma_server_set)
 from app.database.database import init_db
 from app.services.adapters import (ChromaVectorIndex, GeminiAnswerGenerator, GeminiEmbedder, LegacyDocumentLoader,
-                                   LegacyExtractor)
+                                   LegacyExtractor, PgVectorIndex)
 from app.services.context import ServiceContext
 from app.services.job_queues import InlineJobQueue
-from app.services.ports import JobQueue
+from app.services.ports import Embedder, JobQueue, VectorIndex
 from app.services.staging import FilesystemStaging
 from app.storage.factory import build_repositories
 from app.storage.pg_connection import close_pool, open_pool
 from app.storage.pg_schema import ensure_postgres_tables
+from app.storage.pg_vectors import PostgresChunkStore
 from app.storage.schema import ensure_storage_tables
+
+logger = logging.getLogger(__name__)
 
 
 @functools.lru_cache(maxsize=None)
@@ -79,16 +83,27 @@ def build_job_queue(backend: str, context: Callable[[], ServiceContext]) -> JobQ
     raise ValueError(f"unknown job backend {backend!r}")
 
 
+def build_vector_index(embedder: Embedder) -> VectorIndex:
+    """The index `DATABASE_URL` selects (ADR 0008): Chroma when unset, `pgvector` in that database when set. Building
+    connects to nothing. `embedder` must produce vectors of `GEMINI_EMBEDDING_MODEL`."""
+    if get_database_url() is None:
+        return ChromaVectorIndex()
+    if is_chroma_server_set():
+        logger.warning("chroma_server_url_ignored: DATABASE_URL selects the pgvector index")
+    return PgVectorIndex(PostgresChunkStore(), embedder, GEMINI_EMBEDDING_MODEL)
+
+
 def build_default_context(*, with_jobs: bool = True) -> ServiceContext:
     """The context has no user yet: call `.for_user(user_id)` once the session has one. Background jobs are wired from
     `JOB_BACKEND`, `JOB_STAGING_DIR`, `JOB_STALE_SECONDS` and `JOB_QUEUE_TTL_SECONDS` (a bad value stops the start);
     `with_jobs=False` builds no queue, for entry points that submit nothing."""
     holder: List[ServiceContext] = []
+    embedder = GeminiEmbedder()
     base = ServiceContext(
         repos=build_repositories(),
         loader=LegacyDocumentLoader(),
-        embedder=GeminiEmbedder(),
-        index=ChromaVectorIndex(),
+        embedder=embedder,
+        index=build_vector_index(embedder),
         answers=GeminiAnswerGenerator(),
         extract_fn=LegacyExtractor(),
         staging=FilesystemStaging(get_job_staging_dir()),

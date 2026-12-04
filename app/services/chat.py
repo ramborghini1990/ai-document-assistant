@@ -58,7 +58,7 @@ def answer_question(ctx: ServiceContext, conversation_id: str, query: str, docum
     ids = [d.document_id for d in docs]
     try:
         structured = build_chat_structured_context(load_payload(ctx, ids), [d.filename for d in docs])
-        chunks = ctx.index.retrieve(query, ids, RAG_TOP_K)
+        chunks = ctx.index.retrieve(query, ids, RAG_TOP_K, tenant_id=ctx.tenant_id)
         answer = ctx.answers.answer(build_rag_prompt(
             query, chunks, structured_context=structured.text, domain_guidelines=structured.guidelines))
     except Exception as exc:  # noqa: BLE001 - retrieval, prompt and model failures all mean "no answer"

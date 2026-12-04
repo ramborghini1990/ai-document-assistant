@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 tenant-scoped company profile, conversations, alert recipients and alert log done (ADR 0007); next: try the SQLite upgrade on a copy of the local database, decide on the unmigrated legacy tables, then cut over the local install.
+- **Current Milestone:** Phase 2 tenant-scoped `pgvector` index for PostgreSQL installs done (ADR 0008); next: re-index existing documents from `document_pages`, try the SQLite upgrade on a copy of the local database, decide on the unmigrated legacy tables, then cut over the local install.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 1736/1736 offline Pytest tests passing and mypy strict clean (102 files), verified via `python check_health.py`. The opt-in live PostgreSQL contract suite passed on 2026-12-04 (626 tests on SQLite and PostgreSQL 16, direct and pooled).
+- **Test Suite Status:** 1830/1830 offline Pytest tests passing and mypy strict clean (103 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (657 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-04 — Phase 2: tenant-scoped vector index in PostgreSQL with `pgvector` (ADR 0008)
+- Storage: table `document_chunks` in `app/storage/pg_schema.py` (composite key to `documents`), `PostgresChunkStore` in `app/storage/pg_vectors.py` (exact cosine search, per tenant and embedding model); `mark_removed` in `app/storage/pg_documents.py` deletes the chunks.
+- Services: `VectorIndex` in `app/services/ports.py` takes `tenant_id`; `PgVectorIndex` in `app/services/adapters.py`; `app/services/bootstrap.py` selects it when `DATABASE_URL` is set. Chroma stays the default and does not store the tenant.
+- Behaviour in PostgreSQL mode: a question that includes a document without vectors is refused. Documents migrated from SQLite or indexed in Chroma have none until the re-indexing follow-up exists; they must be uploaded again.
+- Stack: `docker-compose.yml` uses `pgvector/pgvector:pg16` and has no `chroma` service. Reusing a `postgres:16` volume logs a collation version mismatch (older Debian in the new image); the repair is in `README.md`.
+- Verified live: contract suite 657 passed; compose smoke test with five healthy services, ingestion and an answer with a real model key, another tenant refused, vectors kept across a restart and deleted with the document (run before the two review fixes: the dimension-check lock and `is_chroma_server_set`). Not verified: the collation repair on a real stack, a managed PostgreSQL server.
+- Suite: 1830 passed (was 1736); mypy strict clean on 103 source files. New tests: `tests/test_storage_pg_vectors.py`, `tests/services/test_service_pgvector_adapter.py`, `tests/storage_contract/test_contract_vectors.py`, `tests/storage_contract/test_live_pgvector.py`.
 
 ### 2026-12-04 — Phase 2: tenant-scoped profile, conversations, alert recipients and alert log (ADR 0007)
 - Storage: `ProfileRepository`, `ConversationRepository`, `RecipientRepository`, `AlertLogRepository` in `app/storage/` (`sqlite_*.py`, `pg_*.py`); `app/storage/schema_upgrades.py` upgrades older SQLite layouts on start, keeping `company_profile_legacy` and `alert_recipients_legacy`; `app.storage.migrate` copies the five tables.

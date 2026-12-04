@@ -38,21 +38,28 @@ class FakeIndex:
         self.fail_add = False
         self.fail_retrieve = False
         self.removed: List[str] = []
+        self.tenants: List[Tuple[str, Optional[str]]] = []      # (method, tenant_id) of every call
 
-    def add_chunks(self, chunks: Sequence[Dict[str, Any]], embeddings: Sequence[Sequence[float]]) -> int:
+    def add_chunks(self, chunks: Sequence[Dict[str, Any]], embeddings: Sequence[Sequence[float]], *,
+                   tenant_id: Optional[str] = None) -> int:
+        self.tenants.append(("add", tenant_id))
         if self.fail_add:
             raise RuntimeError("index unavailable")
         self.chunks.extend(dict(c) for c in chunks)
         return len(chunks)
 
-    def remove_document(self, document_id: str) -> None:
+    def remove_document(self, document_id: str, *, tenant_id: Optional[str] = None) -> None:
+        self.tenants.append(("remove", tenant_id))
         self.removed.append(document_id)
         self.chunks = [c for c in self.chunks if c.get("document_id") != document_id]
 
-    def count_chunks(self, document_id: str) -> int:
+    def count_chunks(self, document_id: str, *, tenant_id: Optional[str] = None) -> int:
+        self.tenants.append(("count", tenant_id))
         return sum(1 for c in self.chunks if c.get("document_id") == document_id)
 
-    def retrieve(self, query: str, document_ids: Sequence[str], top_k: int) -> List[Dict[str, Any]]:
+    def retrieve(self, query: str, document_ids: Sequence[str], top_k: int, *,
+                 tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        self.tenants.append(("retrieve", tenant_id))
         if self.fail_retrieve:
             raise RuntimeError("retrieval failed")
         ids = set(document_ids)

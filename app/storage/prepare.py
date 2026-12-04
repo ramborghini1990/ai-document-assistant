@@ -3,6 +3,7 @@ transaction opens and returns the values to store; it rejects, it never repairs 
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from datetime import date
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -15,6 +16,7 @@ MAX_LIST_LIMIT = 1000
 _PAGE_KEYS = ("page_number", "text")
 
 PageRow = Tuple[int, int, str, str]                                    # page_index, page_number, text, extra_json
+ChunkRow = Tuple[str, int, int, bytes, str]                # document_id, chunk_index, page_number, text_utf8, vector
 RecordRow = Tuple[str, int, Optional[str], Optional[int], str]         # id, position, record_key, page, record_json
 
 
@@ -136,6 +138,48 @@ def pages(value: object) -> List[PageRow]:
                 raise ValueError(f"pages[{index}].{key} is not JSON-serialisable") from None
         out.append((index, number, text, json.dumps(extra, allow_nan=False)))
     return out
+
+
+def vector(owner: str, value: object) -> Tuple[int, str]:
+    """(dimension, `[x,y,...]` text) of one embedding. Cosine distance needs finite numbers that are not all zero."""
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(f"{owner} must be a non-empty list of numbers")
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            raise ValueError(f"{owner} must contain only finite numbers")
+    if not any(value):
+        raise ValueError(f"{owner} must not be all zeros")
+    return len(value), "[" + ",".join(repr(float(item)) for item in value) + "]"
+
+
+def chunks(value: object, embeddings: object) -> Tuple[int, List[ChunkRow]]:
+    """(dimension, rows) of the chunks and their vectors; `(0, [])` when both are empty. `chunk_index` is the position of
+    a chunk among those of its document, in the order given. A chunk without a document id is never stamped."""
+    if not isinstance(value, (list, tuple)) or not isinstance(embeddings, (list, tuple)):
+        raise ValueError("chunks and embeddings must be lists")
+    if len(value) != len(embeddings):
+        raise ValueError("Number of chunks and embeddings must match exactly.")
+    out: List[ChunkRow] = []
+    positions: Dict[str, int] = {}
+    dimension = 0
+    for index, (chunk, embedding) in enumerate(zip(value, embeddings)):
+        owner = f"chunks[{index}]"
+        if not isinstance(chunk, Mapping):
+            raise ValueError(f"{owner} must be a mapping")
+        document_id = require_text(owner, "document_id", chunk.get("document_id"))
+        page, text = chunk.get("page_number"), chunk.get("text")
+        if isinstance(page, bool) or not isinstance(page, int):
+            raise ValueError(f"{owner}.page_number must be an int")
+        if not isinstance(text, str) or not text:
+            raise ValueError(f"{owner}.text must be a non-empty str")
+        size, literal = vector(f"embeddings[{index}]", embedding)
+        if dimension and size != dimension:
+            raise ValueError(f"embeddings[{index}] has {size} dimensions, the ones before it have {dimension}")
+        dimension = size
+        position = positions.get(document_id, 0)
+        positions[document_id] = position + 1
+        out.append((document_id, position, page, text.encode("utf-8"), literal))
+    return dimension, out
 
 
 def records(document_id: str, result: ExtractionResult) -> List[RecordRow]:

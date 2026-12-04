@@ -75,3 +75,8 @@ every job. The app now names it (`include=["worker.tasks"]`), and a test loads t
   another and concurrent writers are unsupported.
 - Putting the password into `DATABASE_URL`: special characters would need URL encoding, and the URL gets logged more
   easily.
+
+## Addendum (2026-12-04): no Chroma server in the stack
+ADR 0008 moves the vectors of PostgreSQL installs into the database: the stack has five services and the database image is
+`pgvector/pgvector:pg16`. `CHROMA_SERVER_URL` remains for installs without `DATABASE_URL`. The two follow-ups about
+swallowed delete and query failures and the missing tenant apply to Chroma mode only.
