@@ -1,13 +1,21 @@
-# Project State Tracking — Modular Platform Architecture (v2.6)
+# Project State Tracking — Modular Platform Architecture (v2.7)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 PostgreSQL row-level security per tenant done (ADR 0010). Next: concurrency.
+- **Current Milestone:** Phase 2 concurrency and multi-worker safety done (ADR 0011). Next: alert outbox and per-tenant scheduler (ADR-009 in `DECISIONS.md`).
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 2181/2181 offline Pytest tests passing and mypy strict clean (107 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (771 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
+- **Test Suite Status:** 2232/2232 offline Pytest tests passing and mypy strict clean (108 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-08 against `pgvector/pgvector:pg16` (834 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-08 — Phase 2: concurrency and multi-worker safety (ADR 0011)
+- Storage: a result is replaced only if it still holds what the caller read, with its audit events in the same transaction (`replace_results`), and a deadline sync checks the same for the documents it read (`sync_documents`); `app/storage/pg_extractions.py`, `sqlite_extractions.py`, `pg_deadlines.py`, `sqlite_deadlines.py`. Removing a document deactivates its deadlines in the removal transaction (`pg_documents.py`, `sqlite_documents.py`). No schema change.
+- Services: before this change a second reviewer could revert the first, and a re-extraction could overwrite a review without an audit event. A stale save or sync now raises `StaleGrid` (API 409); extraction retries and then reports the document as failed (`app/services/review.py`, `extraction.py`, `deadlines.py`; `app/ui/streamlit_app.py`).
+- Worker: `CELERY_WORKER_CONCURRENCY` (default 2 with `DATABASE_URL`, 1 without); a worker without PostgreSQL refuses more than one job, including `-c` and `--autoscale`; the schema is prepared once in the parent process (`app/config.py`, `app/services/worker_settings.py`, `worker/celery_app.py`, `worker/tasks.py`, `docker-compose.yml`). `.env.example` is to be updated by hand.
+- Verification: live contract suite 834 passed on `pgvector/pgvector:pg16`; a Linux prefork worker with 2 processes ran 12 jobs that make no model call. Invariant review: pass after fixes.
+- Limits: alerts can still be sent twice by two dispatch runs (next step); two jobs on the same document can both call the model; the Streamlit grid does not hold the version it drew; clearing the registry during a sync or removal can deadlock on PostgreSQL; several worker containers and more than 2 jobs under load were not tested.
+- Suite: 2232 passed (was 2181); mypy strict clean on 108 source files (`python check_health.py`). New tests: `tests/services/test_service_concurrency.py`, `tests/storage_contract/test_contract_atomic_writes.py`, `tests/storage_contract/test_live_concurrency.py`, `tests/worker/test_worker_concurrency.py`.
 
 ### 2026-12-04 — Phase 2: PostgreSQL row-level security per tenant (ADR 0010)
 - Storage: row-level security enabled and forced on all 14 tables, policy bound to the transaction-local `app.tenant_id` (`app/storage/pg_schema.py`); repositories and the chunk store bind it with `tenant_session()` (`app/storage/pg_connection.py`). The schema setup refuses a superuser or `BYPASSRLS` role. A second setting allows `count_active_other_tenants` to read active deadlines of other tenants.
@@ -247,7 +255,7 @@
 - **Hybrid Retrieval Engine:** Combine BM25 keyword matching with dense vector retrieval (Hybrid Search) for high-precision retrieval of legal articles and EER codes.
 - **Internal Compliance & Regulatory Database:** Dedicated repository storing company authorizations, past audits, and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground-truth for all extractions and calculations.
 - **Access Control & Telemetry:** Role-Based Access Control (RSGA / Technical Director / Auditor), SSO/LDAP integration, Prometheus metrics, and automated daily expiry daemon digests.
-- **Next priorities (set 2026-12-04):** concurrency (API authentication / RBAC done, ADR 0009; PostgreSQL row-level security done, ADR 0010; SSO / LDAP in the UI is open).
+- **Next priorities (set 2026-12-08):** alert outbox and per-tenant scheduler, ADR-009 in `DECISIONS.md` (API authentication / RBAC done, ADR 0009; PostgreSQL row-level security done, ADR 0010; concurrency done, ADR 0011; SSO / LDAP in the UI is open).
 
 ### 🔵 PHASE 3: Sovereign — Fully On-Premises GPU Architecture (12 Months)
 - **Zero Document Egress (Data Sovereignty):** 100% offline, on-premises deployment with 0 external tokens escaping the enterprise perimeter.
