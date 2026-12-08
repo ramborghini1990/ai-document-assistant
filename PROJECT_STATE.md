@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.6)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 authentication and role-based access for the API done (ADR 0009). Next: tenant-aware Row-Level Security / concurrency.
+- **Current Milestone:** Phase 2 PostgreSQL row-level security per tenant done (ADR 0010). Next: concurrency.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 2042/2042 offline Pytest tests passing and mypy strict clean (107 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (657 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
+- **Test Suite Status:** 2181/2181 offline Pytest tests passing and mypy strict clean (107 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-04 against `pgvector/pgvector:pg16` (771 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-04 — Phase 2: PostgreSQL row-level security per tenant (ADR 0010)
+- Storage: row-level security enabled and forced on all 14 tables, policy bound to the transaction-local `app.tenant_id` (`app/storage/pg_schema.py`); repositories and the chunk store bind it with `tenant_session()` (`app/storage/pg_connection.py`). The schema setup refuses a superuser or `BYPASSRLS` role. A second setting allows `count_active_other_tenants` to read active deadlines of other tenants.
+- Migration: `app/storage/pg_migrate.py` and `app/storage/migration_plan.py` bind the tenant of each row and compare per source tenant. A dry run does not see rows of a tenant that exists only in the target.
+- Deployment: `deploy/postgres/10-app-role.sh` creates the restricted application role; `docker-compose.yml` no longer passes the administrator password to the application containers. Breaking: an install that connects as a superuser does not start; an existing volume needs the role script (`README.md`). `.env.example` is to be updated by hand (`POSTGRES_APP_PASSWORD`, optional `POSTGRES_APP_USER`).
+- Verification: live contract suite 771 passed on `pgvector/pgvector:pg16`; after the review fixes only the live migration tests were rerun (17 passed). Compose smoke test on a fresh volume and on an upgraded one; the final table list of the role script was checked separately on a scratch database. Invariant review: pass.
+- Limits: the policies guard against application errors, not against arbitrary SQL run with the application credentials; `TRUNCATE` and DDL are not covered; `pg_dump` must run as the administrator.
+- Suite: 2181 passed (was 2042); mypy strict clean on 107 source files (`python check_health.py`). New tests: `tests/test_storage_pg_rls.py`, `tests/storage_contract/test_live_rls.py`.
 
 ### 2026-12-04 — Phase 2: API authentication and role-based access (ADR 0009)
 - Verification: `app/auth/verifier.py` (RS / ES signatures; key from `AUTH_PUBLIC_KEY_FILE` or `AUTH_JWKS_URL`); roles `admin`, `rsga`, `auditor`, `viewer` and claim mapping in `app/domain/auth.py`; `app/services/auth.py`; `AUTH_*` settings in `app/config.py`. New pinned dependencies: `PyJWT[crypto]`, `cryptography`.
@@ -239,7 +247,7 @@
 - **Hybrid Retrieval Engine:** Combine BM25 keyword matching with dense vector retrieval (Hybrid Search) for high-precision retrieval of legal articles and EER codes.
 - **Internal Compliance & Regulatory Database:** Dedicated repository storing company authorizations, past audits, and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground-truth for all extractions and calculations.
 - **Access Control & Telemetry:** Role-Based Access Control (RSGA / Technical Director / Auditor), SSO/LDAP integration, Prometheus metrics, and automated daily expiry daemon digests.
-- **Next priorities (set 2026-12-04):** tenant-aware PostgreSQL Row-Level Security and concurrency (API authentication / RBAC done, ADR 0009; SSO / LDAP in the UI is open).
+- **Next priorities (set 2026-12-04):** concurrency (API authentication / RBAC done, ADR 0009; PostgreSQL row-level security done, ADR 0010; SSO / LDAP in the UI is open).
 
 ### 🔵 PHASE 3: Sovereign — Fully On-Premises GPU Architecture (12 Months)
 - **Zero Document Egress (Data Sovereignty):** 100% offline, on-premises deployment with 0 external tokens escaping the enterprise perimeter.
