@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.7)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 concurrency and multi-worker safety done (ADR 0011). Next: alert outbox and per-tenant scheduler (ADR-009 in `DECISIONS.md`).
+- **Current Milestone:** Phase 2 alert delivery outbox and scheduled alert run done (ADR 0012). Open: tenant in Chroma (SQLite installs), UI authentication.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 2232/2232 offline Pytest tests passing and mypy strict clean (108 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-08 against `pgvector/pgvector:pg16` (834 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
+- **Test Suite Status:** 2344/2344 offline Pytest tests passing and mypy strict clean (113 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-08 against `pgvector/pgvector:pg16` (978 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-08 — Phase 2: alert delivery outbox and scheduled alert run (ADR 0012)
+- Storage: table `alert_outbox`, one row per alert and recipient (`pending`, `sending`, `sent`, `failed`, `unknown`), with an atomic claim and the `alert_log` entry written in the same transaction; under row-level security and in the SQLite to PostgreSQL copy (`app/storage/sqlite_outbox.py`, `pg_outbox.py`, `schema.py`, `pg_schema.py`, `app/domain/alerts.py`, `deploy/postgres/10-app-role.sh`).
+- Dispatch: before this change two overlapping runs could send the same message twice, and a log failure after a successful send was recorded as failed and sent again. A run now sends only what it claimed; a claim older than `ALERT_CLAIM_TIMEOUT_SECONDS` becomes `unknown`, is logged as a warning and is never resent automatically (`app/alerts/dispatcher.py`, `app/services/alerts.py`).
+- Scheduler: `python -m app.alerts.run --all-tenants`, a Celery task and a `beat` service that stays idle until `ALERT_DISPATCH_TIME` (HH:MM, UTC) is set. The tenant list is a read-only lookup that returns ids of tenants with active deadlines and nothing else (`app/storage/pg_tenants.py`, `sqlite_tenants.py`, `worker/celery_app.py`, `worker/tasks.py`, `docker-compose.yml`). `.env.example` is to be updated by hand.
+- Verification: live contract suite 978 passed on `pgvector/pgvector:pg16`, then `test_live_concurrency.py` 13 passed after one test was tightened; two of the four outbox race tests fail on a deliberately broken claim, the other two do not. `beat` was started in a container without network; the Compose stack was not started and no real message was sent. Invariant review: pass.
+- Limits: delivery is not exactly once (no provider idempotency key); an `unknown` delivery needs a person and has no requeue command; every process that can send must be restarted together on upgrade.
+- Suite: 2344 passed (was 2232); mypy strict clean on 113 source files (`python check_health.py`). New tests: `tests/storage_contract/test_contract_outbox.py`, `test_contract_tenants.py`, `tests/services/test_service_alert_outbox.py`, `test_service_alert_scheduler.py`, `tests/worker/test_worker_alerts.py`.
 
 ### 2026-12-08 — Phase 2: concurrency and multi-worker safety (ADR 0011)
 - Storage: a result is replaced only if it still holds what the caller read, with its audit events in the same transaction (`replace_results`), and a deadline sync checks the same for the documents it read (`sync_documents`); `app/storage/pg_extractions.py`, `sqlite_extractions.py`, `pg_deadlines.py`, `sqlite_deadlines.py`. Removing a document deactivates its deadlines in the removal transaction (`pg_documents.py`, `sqlite_documents.py`). No schema change.
