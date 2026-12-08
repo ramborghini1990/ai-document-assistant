@@ -7,7 +7,7 @@ name: document-platform
 x-app: &app
   image: document-platform:local
   build: .
-  # every other setting of .env (GEMINI_*, SMTP_*, TWILIO_*, LOG_LEVEL, DB_POOL_*, ...) reaches the three processes
+  # every other setting of .env (GEMINI_*, SMTP_*, TWILIO_*, ALERT_*, LOG_LEVEL, DB_POOL_*, ...) reaches these processes
   env_file:
     - path: .env
       required: false
@@ -125,6 +125,28 @@ services:
       start_period: 60s
       start_interval: 10s
     stop_grace_period: 5m                  # a running job may finish; one that is cut off is later failed (worker_lost)
+
+  beat:
+    <<: *app
+    # sends the daily alert dispatch to the worker at ALERT_DISPATCH_TIME (HH:MM, UTC); idle while it is unset (ADR 0012)
+    command: ["celery", "-A", "worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/data/celerybeat-schedule"]
+    depends_on:
+      worker:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # beat answers no ping: this only says that the process is the scheduler and is running
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; sys.exit(b'beat' not in open('/proc/1/cmdline', 'rb').read())"
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
 
 volumes:
   app_data:

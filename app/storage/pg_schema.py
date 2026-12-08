@@ -16,7 +16,8 @@ Timestamps and JSON stay `TEXT`, so values are stored exactly as given.
 
 Row-level security (ADR 0010): every table has it enabled and forced, with the policy `tenant_isolation`: a transaction
 reads and writes the rows of the tenant it was bound to (`pg_connection.tenant_session`), and none without one. The
-single exception is `cross_tenant_count`: reading active deadlines while the count flag is set. Policies do not apply to
+single exception is `cross_tenant_count`: reading active deadlines while the count flag is set (a count, and the
+scheduler's tenant list, ADR 0012). Policies do not apply to
 a superuser or a `BYPASSRLS` role, so the setup refuses to run as one. The blocks below change only what is missing,
 because `ALTER TABLE` and `CREATE POLICY` lock exclusively: a changed policy needs a new name and a statement that drops
 the old one.
@@ -53,7 +54,8 @@ _COUNT_RULE = "FOR SELECT USING (active AND current_setting('{setting}', true) =
 #: Every table of this module.
 _PROTECTED: Tuple[str, ...] = (
     "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events", "deadlines",
-    "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log", "document_chunks")
+    "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox",
+    "document_chunks")
 
 
 def _row_security() -> Tuple[str, ...]:
@@ -223,6 +225,23 @@ _TABLE_STATEMENTS: Tuple[str, ...] = (
   sent_at TEXT,
   seq BIGINT GENERATED ALWAYS AS IDENTITY
 )""",
+    """CREATE TABLE IF NOT EXISTS alert_outbox (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deadline_id TEXT COLLATE "C" NOT NULL,
+  due_date TEXT COLLATE "C" NOT NULL,
+  threshold_days BIGINT NOT NULL,
+  channel TEXT COLLATE "C" NOT NULL,
+  recipient TEXT COLLATE "C" NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'unknown')),
+  claim_token TEXT,
+  claimed_at TEXT COLLATE "C",
+  attempts BIGINT NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (tenant_id, deadline_id, due_date, threshold_days, channel, recipient)
+)""",
     "CREATE EXTENSION IF NOT EXISTS vector",
     """CREATE TABLE IF NOT EXISTS document_chunks (
   tenant_id TEXT NOT NULL,
@@ -250,6 +269,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION review_events_append_only()""",
     "CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs (tenant_id, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_messages_conversation ON messages (tenant_id, conversation_id, seq)",
     "CREATE INDEX IF NOT EXISTS ix_document_chunks_scope ON document_chunks (tenant_id, document_id, embedding_model)",
+    "CREATE INDEX IF NOT EXISTS ix_alert_outbox_claim ON alert_outbox (tenant_id, claim_token)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_alert_sent_tenant ON alert_log "
     "(tenant_id, deadline_id, due_date, threshold_days, channel, recipient) WHERE status = 'sent'",
 )

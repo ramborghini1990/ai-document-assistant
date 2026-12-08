@@ -279,5 +279,6 @@ def tenant_session(connect: Connect, tenant: str) -> Iterator[PgSession]:
 
 def allow_cross_tenant_count(db: PgSession) -> None:
     """For the rest of this transaction the active deadlines of every tenant can be read, never written. Only for
-    `count_active_other_tenants`, which returns a number."""
+    `count_active_other_tenants`, which returns a number, and for the scheduler's tenant list (`pg_tenants.py`, ADR
+    0012), which returns tenant ids."""
     _set_local(db, COUNT_SETTING, "on")

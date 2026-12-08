@@ -27,11 +27,22 @@ def was_sent(deadline_id, due_date, threshold_days, channel, recipient, *, tenan
 
 
 class StoreLedger:
-    def was_sent(self, *key):
-        return was_sent(*key)
+    """The default tenant's delivery outbox, as the alerts service binds it."""
 
-    def record(self, deadline_id, due_date, threshold_days, channel, recipient, status, error=None):
-        log_alert(deadline_id, due_date, threshold_days, channel, recipient, status, error)
+    def __init__(self):
+        self._outbox = build_sqlite_repositories().outbox
+
+    def unavailable(self, keys):
+        return self._outbox.unavailable(keys)
+
+    def enqueue(self, keys):
+        self._outbox.enqueue(keys)
+
+    def claim(self, keys):
+        return self._outbox.claim(keys, stale_after_seconds=900)
+
+    def finish(self, token, state, error=None):
+        self._outbox.finish(token, state, error=error)
 
 
 def _inputs():

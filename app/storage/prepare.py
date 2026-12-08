@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from app.domain.alerts import AlertKey, DeliveryState
 from app.domain.models import ExtractionResult, FieldValue, Record
 from app.storage.protocols import DeadlineWrite, ResultWrite, ReviewEdit
 from app.storage.validation import require_text
@@ -112,6 +113,35 @@ def log_outcome(status: object, error: object) -> Tuple[str, Optional[str]]:
     if not isinstance(error, str) or "\x00" in error:
         raise ValueError("record.error must be a str without NUL characters, or None")
     return checked, error
+
+
+#: Stored with a delivery whose claim never reported back, in the outbox and in the alert log.
+ABANDONED_CLAIM = "claim abandoned: the message may or may not have been sent"
+
+
+def alert_keys(owner: str, value: object) -> List[LogEntry]:
+    """The keys, each once and in the order every backend locks them in. One bad key rejects the whole input."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{owner}.keys must be a list of AlertKey")
+    out: Dict[LogEntry, None] = {}
+    for key in value:
+        if not isinstance(key, AlertKey):
+            raise ValueError(f"{owner}.keys must hold only AlertKey")
+        out[log_key(owner, key.deadline_id, key.due_date, key.threshold_days, key.channel, key.recipient)] = None
+    return sorted(out)
+
+
+def claim_timeout(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("claim.stale_after_seconds must be a positive integer")
+    return value
+
+
+def delivery_outcome(state: object, error: object) -> Tuple[str, Optional[str]]:
+    """What a send attempt may report: `sent` or `failed`, nothing else."""
+    if not isinstance(state, DeliveryState) or state not in (DeliveryState.SENT, DeliveryState.FAILED):
+        raise ValueError("finish.state must be DeliveryState.SENT or DeliveryState.FAILED")
+    return log_outcome(state.value, error)
 
 
 def pages(value: object) -> List[PageRow]:

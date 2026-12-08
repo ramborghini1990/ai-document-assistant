@@ -55,6 +55,10 @@ INSERTS: Mapping[str, str] = {
     "alert_log": "INSERT INTO alert_log (id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, "
                  "status, error, sent_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                  "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "alert_outbox": "INSERT INTO alert_outbox (id, tenant_id, deadline_id, due_date, threshold_days, channel, "
+                    "recipient, status, claim_token, claimed_at, attempts, last_error, created_at, updated_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
 }
 
 # table -> (statement, the `Lookup` fields that are its parameters, before the tenant it is read as)
@@ -94,6 +98,10 @@ _SELECTS: Mapping[str, Tuple[str, Tuple[str, ...]]] = {
     "alert_log": ("SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, error, "
                   "sent_at FROM alert_log WHERE (id = ANY(%s::text[]) OR deadline_id = ANY(%s::text[])) "
                   "AND tenant_id = %s", ("ids", "scope")),
+    "alert_outbox": ("SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, "
+                     "claim_token, claimed_at, attempts, last_error, created_at, updated_at FROM alert_outbox "
+                     "WHERE (id = ANY(%s::text[]) OR deadline_id = ANY(%s::text[])) AND tenant_id = %s",
+                     ("ids", "scope")),
 }
 
 

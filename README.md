@@ -82,7 +82,8 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 ### 5. Automated Deadline Alerts Engine
 * Extracts compliance deadlines into deterministic UUID5 identifiers.
 * Pure-logic threshold classification (e.g., 30, 15, 7 days remaining or overdue).
-* Deduplicated alert logging in SQLite and notification dispatching via SMTP Email (SSL/TLS) and Twilio SMS.
+* Notification dispatching via SMTP Email (SSL/TLS) and Twilio SMS. Every message is claimed in a delivery outbox before it is sent, so runs that overlap do not send it twice.
+* A daily run for every tenant (command line, or the `beat` service of the container stack).
 
 ---
 
@@ -98,7 +99,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2232/2232 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2344/2344 passing) |
 
 ---
 
@@ -111,7 +112,7 @@ ai-document-assistant/
 ├── api/                        # FastAPI adapter over app/services (/v1 REST, authentication, DTOs)
 ├── worker/                     # Celery transport for background jobs
 ├── Dockerfile                  # One image for the UI, the API and the worker
-├── docker-compose.yml          # The five-service stack (ADR 0006, 0008)
+├── docker-compose.yml          # The six-service stack (ADR 0006, 0008, 0012)
 ├── app/
 │   ├── ai/
 │   │   ├── gemini.py           # Google GenAI SDK client, key rotation & retry backoff
@@ -243,6 +244,9 @@ python -m app.alerts.run --dry-run
 
 # Run against a specific target date:
 python -m app.alerts.run --today 2026-10-15
+
+# Every tenant that has an active deadline (exit code 1 if one of them failed):
+python -m app.alerts.run --all-tenants
 ```
 
 ### 3. Run the REST API (Phase 2)
@@ -327,9 +331,15 @@ indexed" message. Until a re-indexing command exists, remove such a document and
 
 #### Tenants, alerts and upgrading an existing SQLite file
 Documents, deadlines, the company profile, chat, alert recipients and the alert log belong to a tenant
-(`docs/adr/0007-tenant-scoped-global-stores.md`). The daily alert run serves one tenant:
-`python -m app.alerts.run [--dry-run] [--tenant ID]`; without `--tenant` it is `DEFAULT_TENANT_ID`. The SMTP and
-Twilio accounts are shared by the installation.
+(`docs/adr/0007-tenant-scoped-global-stores.md`). The daily alert run is
+`python -m app.alerts.run [--dry-run] [--tenant ID | --all-tenants]`: one tenant (`DEFAULT_TENANT_ID` without a flag), or
+every tenant that has an active deadline. The SMTP and Twilio accounts are shared by the installation.
+
+**Alert delivery** (`docs/adr/0012-alert-outbox-and-scheduler.md`). A message is claimed before it is sent, so the UI,
+the API and scheduled runs may overlap. A failed send is tried again by the next run. If a process stops between sending
+and recording, nobody can know whether the message left: after `ALERT_CLAIM_TIMEOUT_SECONDS` (default `900`) it is marked
+`unknown`, a warning is logged and it is **not** sent again; check with the recipients. When upgrading, restart every
+process that can send at the same time.
 
 **Back up the SQLite file before the first start of this release.** It assigns the existing profile, conversations,
 recipients and alert log to tenants and keeps the replaced tables as `company_profile_legacy` and
@@ -346,8 +356,8 @@ The UI, the API and the worker keep a connection pool (per process, `docs/adr/00
 A bad value or an unreachable server stops the start. The pool is never used in SQLite mode or by the command line tools.
 
 ### 4. Run with Docker Compose
-Five services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, two jobs at a time), `postgres` (16 with
-`pgvector`: data and vectors) and `redis` (7).
+Six services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, two jobs at a time), `beat` (the daily
+alert schedule), `postgres` (16 with `pgvector`: data and vectors) and `redis` (7).
 
 ```bash
 # in .env: set POSTGRES_PASSWORD, POSTGRES_APP_PASSWORD, the AUTH_* settings of the API, and GEMINI_API_KEY for upload,
@@ -373,7 +383,8 @@ services:
       - ./auth_public.pem:/etc/platform/auth_public.pem:ro
 ```
 
-Set in `.env` (compose reads it, and passes every other application setting in it to `ui`, `api` and `worker`):
+Set in `.env` (compose reads it, and passes every other application setting in it to `ui`, `api`, `worker` and
+`beat`):
 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
@@ -387,6 +398,8 @@ Set in `.env` (compose reads it, and passes every other application setting in i
 | `UI_PORT` / `API_PORT` | `8501` / `8000` | Published host ports |
 | `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` | see above | Connection pool of each process |
 | `CELERY_WORKER_CONCURRENCY` | `2` | Jobs the `worker` runs at once (see below) |
+| `ALERT_DISPATCH_TIME` | none | `HH:MM` in **UTC**: when the alerts of every tenant are sent each day. Unset: nothing is scheduled |
+| `ALERT_CLAIM_TIMEOUT_SECONDS` | `900` | When a send with no recorded outcome is marked `unknown` |
 
 Set by `docker-compose.yml` for the containers (a value in `.env` does not override these):
 
@@ -406,7 +419,7 @@ that waits longer than `JOB_STALE_SECONDS` is reported as lost); and each job pr
 to `DB_POOL_MAX_SIZE` connections. Restart the `worker` after a change.
 
 **Two database roles** (`docs/adr/0010-row-level-security.md`). `POSTGRES_USER` administers the server and bypasses
-row-level security; `ui`, `api` and `worker` connect as `POSTGRES_APP_USER`, which cannot. The script
+row-level security; `ui`, `api`, `worker` and `beat` connect as `POSTGRES_APP_USER`, which cannot. The script
 `deploy/postgres/10-app-role.sh` creates that role when the database volume is first initialised. **A volume from an
 earlier release does not run it by itself**: back up the volumes, set `POSTGRES_APP_PASSWORD`, then run it once. It
 also hands the existing tables to the new role.
@@ -437,9 +450,11 @@ docker compose up -d
 (Use your `POSTGRES_USER` / `POSTGRES_DB` if you changed them.) The old `chroma_data` volume is no longer used and is
 left in place; the documents indexed there need to be uploaded again.
 
-**Alerts** are not scheduled by the stack. Run them from the host's scheduler:
+**Alerts** are sent by the stack only when `ALERT_DISPATCH_TIME` is set in `.env` (with the `SMTP_*` / `TWILIO_*`
+settings): `beat` then hands the run for every tenant to the `worker` once a day, at that UTC time. Restart `beat` after a
+change. A run the worker does not take within 12 hours is dropped. To see what would be sent, without sending:
 ```bash
-docker compose run --rm api python -m app.alerts.run --dry-run
+docker compose run --rm api python -m app.alerts.run --all-tenants --dry-run
 ```
 
 ### 5. Run System Healthcheck

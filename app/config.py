@@ -3,6 +3,7 @@ Centralized Configuration Module.
 Loads environment variables and exposes unified settings with production defaults.
 """
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
@@ -168,6 +169,24 @@ def get_job_stale_seconds() -> int:
 def get_job_queue_ttl_seconds() -> int:
     """`JOB_QUEUE_TTL_SECONDS` (default 3600): a job still queued after this long is failed (`expired`)."""
     return _positive_int_env("JOB_QUEUE_TTL_SECONDS", 3600)
+
+
+def get_alert_claim_timeout_seconds() -> int:
+    """`ALERT_CLAIM_TIMEOUT_SECONDS` (default 900): an alert claimed this long ago whose outcome was never recorded is
+    marked `unknown` and not sent again (ADR 0012). Keep it well above the longest single send."""
+    return _positive_int_env("ALERT_CLAIM_TIMEOUT_SECONDS", 900)
+
+
+def get_alert_dispatch_time() -> Optional[Tuple[int, int]]:
+    """`ALERT_DISPATCH_TIME` (`HH:MM`, UTC): when the scheduler sends the daily alerts of every tenant (ADR 0012). Unset
+    means no schedule; anything else than a time of day, blank included, is a configuration error."""
+    value = os.getenv("ALERT_DISPATCH_TIME")
+    if value is None:
+        return None
+    found = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", value)
+    if found is None:
+        raise ValueError(f"ALERT_DISPATCH_TIME must be a time of day written HH:MM, in UTC (got {value!r}).")
+    return int(found.group(1)), int(found.group(2))
 
 
 # --- Worker concurrency (ADR 0011). Read from the environment on every call. ---

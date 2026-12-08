@@ -118,11 +118,27 @@ def test_legacy_writers_still_work_after_migration_and_are_stamped_by_the_next_e
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["alert_recipients", "alert_log"])
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox"])
 def test_ensure_creates_the_tenant_scoped_alert_tables(legacy_db, table):
     assert _columns(legacy_db, table) == {}
     ensure_storage_tables()
     assert _columns(legacy_db, table)["tenant_id"]["notnull"] == 1
+
+
+@pytest.mark.offline
+def test_the_delivery_table_refuses_a_second_row_per_key_and_an_unknown_state(legacy_db):
+    ensure_storage_tables()
+    insert = ("INSERT INTO alert_outbox (id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, "
+              "status, created_at, updated_at) VALUES (?, 't', 'dl', '2027-01-31', ?, 'email', 'a@b.it', ?, 'x', 'x')")
+    conn = sqlite3.connect(legacy_db)
+    try:
+        conn.execute(insert, ("1", 7, "pending"))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert, ("2", 7, "failed"))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert, ("3", 30, "queued"))
+    finally:
+        conn.close()
 
 
 @pytest.mark.offline

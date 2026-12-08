@@ -27,7 +27,8 @@ What it does:
   default tenant, a message to its conversation's tenant, and a message without a conversation stays unassigned;
 - creates `alert_recipients` (unique per tenant; an older table is rebuilt and its rows go to the default tenant) and
   `alert_log`; an older log gets a nullable `tenant_id`, each row taking its deadline's tenant (the default tenant when
-  the deadline is gone), and `sent` becomes unique per tenant.
+  the deadline is gone), and `sent` becomes unique per tenant;
+- creates `alert_outbox`, one delivery row per alert and recipient (ADR 0012).
 
 The legacy `users` table gets no tenant column (ADR 0007).
 """
@@ -123,7 +124,27 @@ CREATE TABLE IF NOT EXISTS alert_log (
 )
 """
 
-_DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL)) + """;
+_OUTBOX_DDL = """
+CREATE TABLE IF NOT EXISTS alert_outbox (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deadline_id TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  threshold_days INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'unknown')),
+  claim_token TEXT,
+  claimed_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (tenant_id, deadline_id, due_date, threshold_days, channel, recipient)
+)
+"""
+
+_DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL, _OUTBOX_DDL)) + """;
 
 CREATE TABLE IF NOT EXISTS extraction_results (
   tenant_id TEXT NOT NULL,
@@ -192,6 +213,7 @@ BEGIN SELECT RAISE(ABORT, 'review_events is append-only'); END;
 CREATE INDEX IF NOT EXISTS ix_extraction_records_doc ON extraction_records(document_id, schema_name, position);
 CREATE INDEX IF NOT EXISTS ix_review_events_doc ON review_events(tenant_id, document_id, reviewed_at);
 CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_alert_outbox_claim ON alert_outbox(tenant_id, claim_token);
 """
 
 

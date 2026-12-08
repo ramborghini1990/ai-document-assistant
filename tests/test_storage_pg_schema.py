@@ -8,7 +8,7 @@ from app.storage import pg_schema
 
 TABLES = ("users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
           "deadlines", "jobs", "company_profile",
-          "conversations", "messages", "alert_recipients", "alert_log", "document_chunks")
+          "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox", "document_chunks")
 DDL = "\n".join(pg_schema.STATEMENTS)
 
 
@@ -82,6 +82,15 @@ def test_recipients_and_sent_alerts_are_unique_per_tenant():
     assert "CHECK (channel IN ('email', 'sms'))" in _table("alert_recipients")
     assert re.search(r"CREATE UNIQUE INDEX IF NOT EXISTS ux_alert_sent_tenant ON alert_log \(tenant_id, deadline_id, "
                      r"due_date, threshold_days, channel, recipient\) WHERE status = 'sent'", DDL)
+
+
+@pytest.mark.offline
+def test_there_is_one_delivery_row_per_alert_and_recipient():
+    ddl = _table("alert_outbox")
+    assert "UNIQUE (tenant_id, deadline_id, due_date, threshold_days, channel, recipient)" in ddl
+    assert "CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'unknown'))" in ddl
+    for column in ("deadline_id", "due_date", "channel", "recipient"):          # locked in the order Python sorts
+        assert f'{column} TEXT COLLATE "C" NOT NULL' in ddl
 
 
 @pytest.mark.offline

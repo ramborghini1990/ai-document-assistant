@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.domain.alerts import AlertKey, DeliveryState
 from app.domain.jobs import JobStatus
 from app.storage import protocols
 from app.storage.errors import DeadlineIdConflict, DocumentIdConflict, NotFound
@@ -15,8 +16,14 @@ REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protoc
                 "reviews": protocols.ReviewRepository, "deadlines": protocols.DeadlineRepository,
                 "jobs": protocols.JobRepository, "users": protocols.UserDirectory,
                 "profiles": protocols.ProfileRepository, "conversations": protocols.ConversationRepository,
-                "recipients": protocols.RecipientRepository, "alert_log": protocols.AlertLogRepository}
+                "recipients": protocols.RecipientRepository, "alert_log": protocols.AlertLogRepository,
+                "outbox": protocols.AlertOutboxRepository}
 SENT = ("2027-01-31", 30, "email", "a@b.it")          # the logged key of the seeded deadline
+
+
+def _claimed_key(s):
+    """The seeded delivery that is still claimed (another recipient than the logged one)."""
+    return AlertKey(s.deadline_id, "2027-01-31", 30, "email", "c@d.it")
 
 
 def _upsert(r, s, t):
@@ -95,6 +102,12 @@ CALLS = {
     "alert_log.was_sent": (lambda r, s, t: r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=t), False),
     # a failed attempt: a second `sent` of the same key would be refused
     "alert_log.record": (lambda r, s, t: r.alert_log.record(s.deadline_id, *SENT, "failed", tenant_id=t), None),
+    # another tenant queues and claims its own delivery of the same key; this tenant's rows stay as they are
+    "outbox.enqueue": (lambda r, s, t: r.outbox.enqueue([_claimed_key(s)], tenant_id=t), 1),
+    "outbox.unavailable": (lambda r, s, t: r.outbox.unavailable([_claimed_key(s)], tenant_id=t), {}),
+    "outbox.claim": (lambda r, s, t: r.outbox.claim([_claimed_key(s)], stale_after_seconds=900, tenant_id=t),
+                     lambda got: got.claimed != () and got.abandoned == ()),
+    "outbox.finish": (lambda r, s, t: r.outbox.finish(s.claim, DeliveryState.SENT, tenant_id=t), 0),
 }
 
 
@@ -112,8 +125,10 @@ def _seed(backend, tenant):
     r.conversations.add_messages(conversation, [("user", "domanda")], tenant_id=tenant)
     recipient = r.recipients.add("email", "a@b.it", tenant_id=tenant).recipient_id
     r.alert_log.record(f"dl-{doc}", *SENT, "sent", tenant_id=tenant)
-    return SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job, conversation=conversation,
-                           recipient=recipient)
+    seeded = SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job, conversation=conversation,
+                             recipient=recipient)
+    seeded.claim = r.outbox.claim([_claimed_key(seeded)], stale_after_seconds=900, tenant_id=tenant).token
+    return seeded
 
 
 def _snapshot(backend, s, tenant):
@@ -122,7 +137,8 @@ def _snapshot(backend, s, tenant):
             r.extractions.load_result(s.doc, "schema_x", tenant_id=tenant), r.reviews.list_events(s.doc, tenant_id=tenant),
             r.deadlines.list_active(tenant_id=tenant), r.jobs.get(s.job, tenant_id=tenant), r.profiles.get(tenant_id=tenant),
             r.conversations.list_messages(s.conversation, tenant_id=tenant), r.recipients.list_active(tenant_id=tenant),
-            r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=tenant))
+            r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=tenant),
+            r.outbox.unavailable([_claimed_key(s)], tenant_id=tenant))
 
 
 @pytest.mark.offline

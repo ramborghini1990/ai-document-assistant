@@ -6,6 +6,7 @@ import json
 from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol
 
+from app.domain.alerts import AlertKey
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue, Record
 from app.storage.protocols import (ChunkMatch, ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
@@ -22,6 +23,7 @@ PROFILE_COLUMNS = "tenant_id, company_name, vat_number, address, rsga_name, tech
 CONVERSATION_COLUMNS = "id, tenant_id, user_id, document_id, created_at"
 MESSAGE_COLUMNS = "id, tenant_id, conversation_id, role, content, created_at"
 RECIPIENT_COLUMNS = "id, tenant_id, channel, address, active"
+ALERT_KEY_COLUMNS = "deadline_id, due_date, threshold_days, channel, recipient"
 
 
 class Row(Protocol):
@@ -77,6 +79,12 @@ def to_message(row: Row, content: str) -> StoredMessage:
 def to_recipient(row: Row) -> StoredRecipient:
     return StoredRecipient(recipient_id=str(row["id"]), tenant_id=str(row["tenant_id"]), channel=str(row["channel"]),
                            address=str(row["address"]), active=bool(row["active"]))
+
+
+def to_alert_key(row: Row) -> AlertKey:
+    return AlertKey(deadline_id=str(row["deadline_id"]), due_date=str(row["due_date"]),
+                    threshold_days=int(row["threshold_days"]), channel=str(row["channel"]),
+                    recipient=str(row["recipient"]))
 
 
 def to_page(page_number: Any, text: str, extra_json: str) -> Mapping[str, Any]:

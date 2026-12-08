@@ -3,8 +3,8 @@
 Loaded when Claude reads or edits files in this folder.
 
 - Repositories are the only place SQL for documents, pages, extraction results, review events, deadlines,
-  background jobs, users, company profiles, conversations, messages, alert recipients and the alert log lives. Protocols
-  are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
+  background jobs, users, company profiles, conversations, messages, alert recipients, the alert delivery outbox and the
+  alert log lives. Protocols are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
   (ADR 0004); `factory.build_repositories()` picks the set from `DATABASE_URL`.
 - Two backends, one behaviour: validate in `prepare.py`, map rows in `rows.py` (never a private copy), and add every
   behaviour to `tests/storage_contract/`. A new Protocol method needs a row in `CALLS` there.
@@ -13,14 +13,16 @@ Loaded when Claude reads or edits files in this folder.
   literal: they are opaque values here, and validating them against the registry is the service's job.
 - Every public method takes keyword-only `tenant_id: Optional[str] = None` (ADR-012). `None` resolves to the
   configured default tenant; a blank value raises. A row of another tenant is "not found" and is never
-  overwritten (`NotFound`, `DocumentIdConflict`, `DeadlineIdConflict`). A test checks this on every method. The only
-  cross-tenant answer is the number returned by `DeadlineRepository.count_active_other_tenants`; never add one that
-  returns rows, ids or tenant names.
+  overwritten (`NotFound`, `DocumentIdConflict`, `DeadlineIdConflict`). A test checks this on every method. There are
+  two cross-tenant answers and no more: the number returned by `DeadlineRepository.count_active_other_tenants`, and the
+  tenant ids of `TenantDirectory` (`*_tenants.py`, outside `Repositories`, for the scheduled alert run only, ADR 0012).
+  Never add one that returns rows, other ids or anything else about a tenant.
 - Identity is `document_id`. `filename` / `source_document` are display names and never a lookup key. An empty
   id scope means "nothing", never "everything".
 - Row-level security (ADR 0010): every `pg_*.py` method works inside `pg_connection.tenant_session(self._connect,
   tenant)`, never a bare `self._connect()`; the `tenant_id = %s` filters stay. A new PostgreSQL table goes into
-  `pg_schema._PROTECTED`. `allow_cross_tenant_count` has one caller, `count_active_other_tenants`; never add another.
+  `pg_schema._PROTECTED`. `allow_cross_tenant_count` has two callers, `count_active_other_tenants` and
+  `PostgresTenantDirectory`; never add another.
   Raw cross-tenant SQL (`pg_migrate.py`) binds the tenant it reads or writes. Add every new method to the binding table
   in `tests/test_storage_pg_wiring.py`; server behaviour belongs in `tests/storage_contract/test_live_rls.py`.
 - Vector chunks (ADR 0008): `pg_vectors.py` is PostgreSQL only (SQLite installs use Chroma) and outside `Repositories`.
@@ -46,6 +48,10 @@ Loaded when Claude reads or edits files in this folder.
   stored text verbatim; its output contains no stored value other than ids, tenant ids and key columns. A new table or column goes into `TABLES`, both select
   lists and the insert statement (a test compares them with `pg_schema.py`). `migrate.py` is the only module here that
   may import `app.logging_config`.
+- `alert_outbox` (ADR 0012): one row per alert and recipient. `claim` is one conditional `UPDATE` per key, keys in the
+  order of `prepare.alert_keys`; `finish` writes the state and the `alert_log` entry in one transaction. A `sending` or
+  `unknown` row is never claimed again, and `unknown` is only set by a later claim that finds the old one expired. The
+  PostgreSQL statements are written out literally (a test allows only column lists to be interpolated).
 - `jobs` (ADR 0003): every state change is one conditional `UPDATE` that returns `False` when it does not apply
   (wrong status, unknown id, another tenant), and a terminal job never changes. Kinds and codes are opaque strings here;
   only the status is checked (`app.domain.jobs.JobStatus`). Params and results are JSON objects, never bytes.

@@ -7,6 +7,7 @@ from typing import Callable, Optional
 
 from app.services.ports import AnswerGenerator, DocumentLoader, Embedder, ExtractFn, JobQueue, UploadStaging, VectorIndex
 from app.storage.factory import Repositories
+from app.storage.protocols import TenantDirectory
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,8 @@ class ServiceContext:
     staging: Optional[UploadStaging] = None
     job_stale_seconds: int = 900                     # a running job with no heartbeat for this long is `worker_lost`
     job_queue_ttl_seconds: int = 3600                # a job still queued after this long is `expired`
+    alert_claim_timeout_seconds: int = 900           # a send claimed this long ago with no outcome is `unknown`
+    tenants: Optional[TenantDirectory] = None        # for the scheduled run over every tenant only (ADR 0012)
 
     def for_user(self, user_id: str) -> "ServiceContext":
         return replace(self, user_id=user_id, reviewer_id=user_id)

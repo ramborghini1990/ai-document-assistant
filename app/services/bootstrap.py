@@ -11,8 +11,8 @@ import logging
 from typing import Callable, List, Optional
 
 from app.alerts.store import ensure_alert_tables
-from app.config import (GEMINI_EMBEDDING_MODEL, get_database_url, get_job_backend, get_job_queue_ttl_seconds,
-                        get_job_stale_seconds, get_job_staging_dir, is_chroma_server_set)
+from app.config import (GEMINI_EMBEDDING_MODEL, get_alert_claim_timeout_seconds, get_database_url, get_job_backend,
+                        get_job_queue_ttl_seconds, get_job_stale_seconds, get_job_staging_dir, is_chroma_server_set)
 from app.database.database import init_db
 from app.services.adapters import (ChromaVectorIndex, GeminiAnswerGenerator, GeminiEmbedder, LegacyDocumentLoader,
                                    LegacyExtractor, PgVectorIndex)
@@ -20,7 +20,7 @@ from app.services.context import ServiceContext
 from app.services.job_queues import InlineJobQueue
 from app.services.ports import Embedder, JobQueue, VectorIndex
 from app.services.staging import FilesystemStaging
-from app.storage.factory import build_repositories
+from app.storage.factory import build_repositories, build_tenant_directory
 from app.storage.pg_connection import close_pool, open_pool
 from app.storage.pg_schema import ensure_postgres_tables
 from app.storage.pg_vectors import PostgresChunkStore
@@ -109,6 +109,8 @@ def build_default_context(*, with_jobs: bool = True) -> ServiceContext:
         staging=FilesystemStaging(get_job_staging_dir()),
         job_stale_seconds=get_job_stale_seconds(),
         job_queue_ttl_seconds=get_job_queue_ttl_seconds(),
+        alert_claim_timeout_seconds=get_alert_claim_timeout_seconds(),
+        tenants=build_tenant_directory(),
     )
     if not with_jobs:
         return base

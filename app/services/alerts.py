@@ -1,29 +1,31 @@
 """Alert recipients, channel status and dispatch (replaces the Avvisi page logic of the Streamlit module).
 
-Deadlines, recipients and the alert log are those of `ctx.tenant_id`, read through the repositories of the selected
-backend (ADR 0007): one tenant's deadlines are never sent to another's recipients. The SMTP and SMS accounts belong to
-the installation. Principle 5 stays in the dispatcher: an unconfigured channel is counted as simulated and never logs
-`sent`.
+Deadlines, recipients, the delivery outbox and the alert log are those of `ctx.tenant_id`, read through the
+repositories of the selected backend (ADR 0007): one tenant's deadlines are never sent to another's recipients. The SMTP
+and SMS accounts belong to the installation. Principle 5 stays in the dispatcher: an unconfigured channel is counted as
+simulated and never logs `sent`. Every real send, manual or scheduled, claims its deliveries first (ADR 0012).
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.alerts.dispatcher import DispatchReadiness, check_dispatch_readiness, dispatch_alerts
 from app.alerts.notifiers import SmtpEmailNotifier, TwilioSmsNotifier
+from app.domain.alerts import AlertKey, DeliveryState, OutboxClaim
 from app.services.context import ServiceContext
 from app.services.errors import DispatchBlocked, InvalidRecipient
-from app.services.results import ChannelStatus, DispatchResult
+from app.services.results import ChannelStatus, DispatchResult, TenantDispatch
 
 logger = logging.getLogger(__name__)
 
 CHANNELS = ("email", "sms")
 MIN_PHONE_CHARS = 8
 
-__all__ = ["DispatchReadiness", "add_recipient", "clear_recipients", "list_recipients", "notifier_status",
-           "readiness", "remove_recipient", "scheduled_dispatch", "send_alerts", "simulate_dispatch",
-           "skipped_deadline_count"]
+__all__ = ["DispatchReadiness", "add_recipient", "clear_recipients", "dispatch_all_tenants", "list_recipients",
+           "notifier_status", "readiness", "remove_recipient", "scheduled_dispatch", "send_alerts",
+           "simulate_dispatch", "skipped_deadline_count"]
 
 
 def _active_deadlines(ctx: ServiceContext) -> List[Dict[str, Any]]:
@@ -34,19 +36,23 @@ def _active_deadlines(ctx: ServiceContext) -> List[Dict[str, Any]]:
 
 
 class _TenantLedger:
-    """The context's alert log behind the dispatcher's `AlertLedger`."""
+    """The context's delivery outbox behind the dispatcher's `AlertLedger`."""
 
     def __init__(self, ctx: ServiceContext) -> None:
         self._ctx = ctx
 
-    def was_sent(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str) -> bool:
-        return self._ctx.repos.alert_log.was_sent(deadline_id, due_date, threshold_days, channel, recipient,
-                                                  tenant_id=self._ctx.tenant_id)
+    def unavailable(self, keys: Sequence[AlertKey]) -> Mapping[AlertKey, DeliveryState]:
+        return self._ctx.repos.outbox.unavailable(keys, tenant_id=self._ctx.tenant_id)
 
-    def record(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str, status: str,
-               error: Optional[str] = None) -> None:
-        self._ctx.repos.alert_log.record(deadline_id, due_date, threshold_days, channel, recipient, status,
-                                         error=error, tenant_id=self._ctx.tenant_id)
+    def enqueue(self, keys: Sequence[AlertKey]) -> None:
+        self._ctx.repos.outbox.enqueue(keys, tenant_id=self._ctx.tenant_id)
+
+    def claim(self, keys: Sequence[AlertKey]) -> OutboxClaim:
+        return self._ctx.repos.outbox.claim(keys, stale_after_seconds=self._ctx.alert_claim_timeout_seconds,
+                                            tenant_id=self._ctx.tenant_id)
+
+    def finish(self, token: str, state: DeliveryState, error: Optional[str] = None) -> None:
+        self._ctx.repos.outbox.finish(token, state, error=error, tenant_id=self._ctx.tenant_id)
 
 
 def notifier_status() -> Tuple[ChannelStatus, ChannelStatus]:
@@ -121,6 +127,23 @@ def skipped_deadline_count(ctx: ServiceContext) -> int:
 
 
 def scheduled_dispatch(ctx: ServiceContext, *, dry_run: bool) -> Dict[str, int]:
-    """The daily unattended run (alerts CLI): no readiness gate, so "nothing to send" is a normal result."""
+    """The daily unattended run of one tenant: no readiness gate, so "nothing to send" is a normal result."""
     return dispatch_alerts(today=ctx.today(), dry_run=dry_run, deadlines=_active_deadlines(ctx),
                            recipients=list_recipients(ctx), ledger=_TenantLedger(ctx))
+
+
+def dispatch_all_tenants(ctx: ServiceContext, *, dry_run: bool) -> Tuple[TenantDispatch, ...]:
+    """`scheduled_dispatch` for every tenant with an active deadline, each with its own deadlines, recipients and
+    deliveries (ADR 0012). `ctx.tenant_id` is ignored. A tenant whose run raises is reported and the others still run."""
+    if ctx.tenants is None:
+        raise RuntimeError("this context has no tenant directory: build it with build_default_context()")
+    outcomes: List[TenantDispatch] = []
+    for tenant in ctx.tenants.tenants_with_active_deadlines():
+        try:
+            stats = scheduled_dispatch(dataclasses.replace(ctx, tenant_id=tenant), dry_run=dry_run)
+        except Exception:  # noqa: BLE001 - one tenant's store or data must not silence the others
+            logger.exception("tenant_dispatch_failed tenant=%s", tenant)
+            outcomes.append(TenantDispatch(tenant, {}, failed=True))
+        else:
+            outcomes.append(TenantDispatch(tenant, stats))
+    return tuple(outcomes)

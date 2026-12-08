@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from app.domain.alerts import DeliveryState
 from app.domain.jobs import TERMINAL_STATUSES, JobStatus
 from app.domain.models import FieldValue, Record
 from app.storage import prepare
@@ -73,6 +74,9 @@ TABLES: Tuple[TableSpec, ...] = (
     _spec("alert_recipients", "id", "id tenant_id channel address active:flag"),
     _spec("alert_log", "id",
           "id tenant_id deadline_id due_date threshold_days:int8 channel recipient status error? sent_at?"),
+    _spec("alert_outbox", "id",
+          "id tenant_id deadline_id due_date threshold_days:int8 channel recipient status claim_token? claimed_at? "
+          "attempts:int8 last_error? created_at updated_at"),
 )
 SPECS: Mapping[str, TableSpec] = {t.name: t for t in TABLES}
 #: `page_text` columns, where NUL is allowed: table -> (portable name, name of the UTF-8 `BYTEA` column in PostgreSQL).
@@ -90,6 +94,8 @@ _UNIQUE: Mapping[str, Tuple[Tuple[str, ...], Callable[[Mapping[str, Any]], bool]
     "alert_recipients": (("tenant_id", "channel", "address"), lambda row: True),
     "alert_log": (("tenant_id", "deadline_id", "due_date", "threshold_days", "channel", "recipient"),
                   lambda row: bool(row["status"] == "sent")),
+    "alert_outbox": (("tenant_id", "deadline_id", "due_date", "threshold_days", "channel", "recipient"),
+                     lambda row: True),
 }
 _SET_COLUMNS: Mapping[str, Tuple[str, ...]] = {
     "document_pages": ("document_id",), "extraction_records": ("document_id", "schema_name")}
@@ -186,6 +192,10 @@ def _job_status(value: str) -> None:
     JobStatus(value)
 
 
+def _delivery_state(value: str) -> None:
+    DeliveryState(value)
+
+
 # table -> column -> (the value is JSON text, validator). The validators are the strict readers of the repositories;
 # the text itself is never re-serialised.
 _CONTENT: Mapping[str, Mapping[str, Tuple[bool, Callable[[Any], object]]]] = {
@@ -195,6 +205,7 @@ _CONTENT: Mapping[str, Mapping[str, Tuple[bool, Callable[[Any], object]]]] = {
     "review_events": {"old_json": (True, FieldValue.from_dict), "new_json": (True, FieldValue.from_dict)},
     "deadlines": {"thresholds": (True, lambda v: prepare.thresholds("deadline", v))},
     "jobs": {"status": (False, _job_status), "params_json": (True, _object), "result_json": (True, _object)},
+    "alert_outbox": {"status": (False, _delivery_state)},
 }
 
 
@@ -223,7 +234,7 @@ def _content_problems(table: str, key: str, row: Mapping[str, Any]) -> List[Issu
 #: Links without a foreign key in PostgreSQL: table -> (column, the table it names).
 _LINKS: Mapping[str, Tuple[str, str]] = {
     "deadlines": ("source_document_id", "documents"), "conversations": ("document_id", "documents"),
-    "alert_log": ("deadline_id", "deadlines")}
+    "alert_log": ("deadline_id", "deadlines"), "alert_outbox": ("deadline_id", "deadlines")}
 #: Tables whose tenant a child or a link is checked against, by their `id`.
 _OWNERS: Tuple[str, ...] = ("documents", "deadlines", "conversations")
 

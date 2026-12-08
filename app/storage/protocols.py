@@ -9,8 +9,9 @@ Rules shared by every method:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
+from app.domain.alerts import AlertKey, DeliveryState, OutboxClaim
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue
 
@@ -156,6 +157,42 @@ class AlertLogRepository(Protocol):
     def record(self, deadline_id: str, due_date: str, threshold_days: int, channel: str, recipient: str, status: str,
                *, error: Optional[str] = None, tenant_id: Optional[str] = None) -> None:
         """`threshold_days` may be negative (overdue). A second `sent` of the same key raises `AlertAlreadySent`."""
+        ...
+
+
+class AlertOutboxRepository(Protocol):
+    """The deliveries of one tenant's alerts, one row per `AlertKey` (ADR 0012). A message is sent only by the holder of
+    the claim on its keys. Every outcome is appended to the alert log in the same transaction. Keys are validated like
+    those of `AlertLogRepository` (`ValueError`, nothing written)."""
+
+    def enqueue(self, keys: Sequence[AlertKey], *, tenant_id: Optional[str] = None) -> int:
+        """Add a `pending` row for each key that has none and no logged `sent`. Returns how many were added."""
+        ...
+
+    def unavailable(self, keys: Sequence[AlertKey], *,
+                    tenant_id: Optional[str] = None) -> Dict[AlertKey, DeliveryState]:
+        """The keys a claim would refuse: `sent`, `sending` or `unknown`. Writes nothing."""
+        ...
+
+    def claim(self, keys: Sequence[AlertKey], *, stale_after_seconds: int,
+              tenant_id: Optional[str] = None) -> OutboxClaim:
+        """In one transaction: every key that is `pending` or `failed` (or has no row yet) and has no logged `sent`
+        becomes `sending` under a new token. Of two concurrent callers exactly one gets a key. A `sending` row claimed
+        more than `stale_after_seconds` ago becomes `unknown`, is logged and is never claimed again."""
+        ...
+
+    def finish(self, token: str, state: DeliveryState, *, error: Optional[str] = None,
+               tenant_id: Optional[str] = None) -> int:
+        """Record `sent` or `failed` for the rows of one claim and append it to the alert log. A claim that became
+        `unknown` meanwhile still takes its real outcome. Returns the number of rows: 0 for a token that holds none."""
+        ...
+
+
+class TenantDirectory(Protocol):
+    """Not a repository: it is not scoped to a tenant, and only the scheduled alert run uses it (ADR 0012)."""
+
+    def tenants_with_active_deadlines(self) -> List[str]:
+        """The ids of the tenants that have an active deadline, sorted. Ids only; a blank or missing one is skipped."""
         ...
 
 

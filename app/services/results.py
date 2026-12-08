@@ -77,6 +77,15 @@ class DispatchResult:
 
 
 @dataclass(frozen=True)
+class TenantDispatch:
+    """One tenant of a scheduled run over all of them. `failed`: its run raised, and `stats` is empty."""
+
+    tenant_id: str
+    stats: Mapping[str, int]
+    failed: bool = False
+
+
+@dataclass(frozen=True)
 class JobView:
     """A stored job plus its typed result: `ingestion` for an ingestion job and `extraction` for an extraction job, once
     it succeeded (otherwise both are `None`). Built strictly from the stored result: a missing key is a corrupt row."""

@@ -84,6 +84,7 @@ This document records the key architectural and technical decisions made for the
 - **Alternatives considered:** Best-effort email sending without DB deduplication -> rejected due to high risk of duplicate compliance alerts.
 - **Consequences:** Safe dry-runs and zero false `sent` logs. Requires moving to an outbox pattern (`pending` -> `sent`/`failed`) with a distributed lock before Celery workers are introduced in Phase 2.
 - **Review trigger:** Before enabling Celery background dispatch in Phase 2.
+- **Update 2026-12-08:** reviewed and implemented. Delivery outbox, atomic claim and scheduled run for every tenant: `docs/adr/0012-alert-outbox-and-scheduler.md`.
 
 ## ADR-010: Isolated Pytest Fixtures & `check_health.py` Gate
 - **Date:** 2026-10-14

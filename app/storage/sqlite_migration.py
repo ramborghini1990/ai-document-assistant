@@ -39,6 +39,9 @@ _SELECTS: Dict[str, str] = {
     "alert_recipients": "SELECT id, tenant_id, channel, address, active FROM alert_recipients ORDER BY rowid",
     "alert_log": "SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, error, "
                  "sent_at FROM alert_log ORDER BY rowid",
+    "alert_outbox": "SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, "
+                    "claim_token, claimed_at, attempts, last_error, created_at, updated_at FROM alert_outbox "
+                    "ORDER BY rowid",
 }
 
 

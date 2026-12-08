@@ -10,6 +10,7 @@ import pytest
 from app.storage import pg_connection, pg_schema
 from app.storage.errors import StorageError
 from app.storage.pg_deadlines import PostgresDeadlineRepository
+from app.storage.pg_tenants import PostgresTenantDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
 PG_FILES = sorted((ROOT / "app" / "storage").glob("pg_*.py"))
@@ -85,8 +86,28 @@ def _callers(name):
 
 
 @pytest.mark.offline
-def test_only_the_count_method_sets_the_cross_tenant_flag():
-    assert _callers("allow_cross_tenant_count") == [("pg_deadlines.py", "count_active_other_tenants")]
+def test_only_the_count_and_the_tenant_list_set_the_cross_tenant_flag():
+    assert _callers("allow_cross_tenant_count") == [("pg_deadlines.py", "count_active_other_tenants"),
+                                                    ("pg_tenants.py", "tenants_with_active_deadlines")]
+
+
+@pytest.mark.offline
+def test_the_tenant_list_reads_ids_only_and_binds_no_tenant():
+    class Listing(Session):
+        def execute(self, query, params=()):
+            super().execute(query, params)
+
+            class Cursor:
+                def fetchall(self):
+                    return [{"tenant_id": "b"}, {"tenant_id": " "}, {"tenant_id": "a"}]
+
+            return Cursor()
+
+    session = Listing()
+    assert PostgresTenantDirectory(_connect(session, [])).tenants_with_active_deadlines() == ["a", "b"]
+    (flag, query) = session.statements
+    assert flag == ("SELECT set_config(%s, %s, true)", ("app.count_all_tenants", "on"))
+    assert query == ("SELECT DISTINCT tenant_id FROM deadlines WHERE active", ())
 
 
 @pytest.mark.offline

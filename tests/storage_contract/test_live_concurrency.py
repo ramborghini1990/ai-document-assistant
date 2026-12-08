@@ -9,12 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.alerts.notifiers import SmtpEmailNotifier
+from app.domain.alerts import AlertKey, DeliveryState
 from app.domain.jobs import JobStatus
-from app.services import deadlines, extraction, identity, ingestion, review
+from app.services import alerts, deadlines, extraction, identity, ingestion, review
 from app.services.adapters import PgVectorIndex
 from app.services.context import ServiceContext
 from app.services.errors import StaleGrid
-from app.storage import pg_connection, pg_deadlines, pg_extractions
+from app.storage import pg_connection, pg_deadlines, pg_extractions, pg_outbox
 from app.storage.errors import EmbeddingDimensionMismatch, NotFound, ResultConflict
 from app.storage.factory import build_postgres_repositories
 from app.storage.pg_schema import ensure_postgres_tables
@@ -255,6 +257,87 @@ def test_heartbeat_racing_expiry_ends_in_one_consistent_state(server):
         status = jobs.get(job, tenant_id="a").status
         assert status is (JobStatus.FAILED if expired else JobStatus.RUNNING)
         assert jobs.mark_succeeded(job, {}, tenant_id="a") is beaten
+
+
+# ----------------------------------------------------------------------------- alert deliveries (ADR 0012)
+def _keys(round_, count=6):
+    return [AlertKey(f"dl-{round_}-{n}", "2027-01-31", 7, "email", "qualita@azienda.it") for n in range(count)]
+
+
+def _claim(server, keys):
+    return server.repos.outbox.claim(keys, stale_after_seconds=900, tenant_id="a")
+
+
+@pytest.mark.parametrize("queued", [True, False], ids=["queued first", "no row yet"])
+def test_parallel_claims_have_one_winner(server, queued):
+    for round_ in range(8):
+        keys = _keys(round_)
+        if queued:
+            server.repos.outbox.enqueue(keys, tenant_id="a")
+        start = threading.Barrier(6)
+
+        def claim(order, start=start):
+            def work():
+                start.wait(WAIT)
+                return _claim(server, order)
+            return work
+
+        done = _together(*[claim(keys if n % 2 else list(reversed(keys))) for n in range(6)])
+        assert [t.error for t in done] == [None] * 6                  # no deadlock, whatever order was asked for
+        claimed = [key for t in done for key in t.value.claimed]
+        assert sorted(claimed) == keys                                # each key once, none lost
+
+
+def test_a_second_claim_waits_for_the_first_and_gets_nothing(server, monkeypatch):
+    """Both callers get past the insert first (which would otherwise serialise them), so only the condition of the
+    claiming `UPDATE` stands between them."""
+    keys = _keys("attesa", 1)
+    server.repos.outbox.enqueue(keys, tenant_id="a")
+    past_the_insert = threading.Barrier(2)
+    add = pg_outbox._add
+
+    def add_then_meet(*args):
+        added = add(*args)
+        past_the_insert.wait(WAIT)
+        return added
+
+    monkeypatch.setattr(pg_outbox, "_add", add_then_meet)
+    with _paused(monkeypatch, pg_outbox, "AlertKey") as pause:        # reached by the winner, before it commits
+        both = [_Thread(lambda: _claim(server, keys)) for _ in range(2)]
+        assert pause.reached.wait(WAIT)
+        for thread in both:
+            thread.join(1.0)
+        assert all(thread.is_alive() for thread in both)              # the other one waits on the row
+        pause.release.set()
+        for thread in both:
+            thread.finished()
+    assert [thread.error for thread in both] == [None, None]
+    loser, winner = sorted((thread.value for thread in both), key=lambda claim: len(claim.claimed))
+    assert list(winner.claimed) == keys and loser.claimed == ()
+    assert loser.refused == {keys[0]: DeliveryState.SENDING}
+
+
+def test_overlapping_dispatch_runs_send_every_message_once(ctx, server, monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.interno.example")
+    sent, lock = [], threading.Lock()
+
+    def send(self, to, subject, body):
+        with lock:
+            sent.append((to, body))
+
+    monkeypatch.setattr(SmtpEmailNotifier, "send", send)
+    today = ctx.today().isoformat()
+    for n in range(5):
+        ctx.repos.deadlines.upsert(f"dl-{n}", "m", "s", "f", f"Scadenza numero {n};", today, [7], tenant_id=ctx.tenant_id)
+    addresses = [f"destinatario{n}@azienda.it" for n in range(8)]
+    for address in addresses:
+        alerts.add_recipient(ctx, "email", address)
+
+    done = _together(*[(lambda: alerts.scheduled_dispatch(ctx, dry_run=False)) for _ in range(4)])
+    assert [t.error for t in done] == [None] * 4
+    assert sum(t.value["sent_email"] for t in done) == 40 and sum(t.value["failed"] for t in done) == 0
+    received = [(to, n) for to, body in sent for n in range(5) if f"Scadenza numero {n};" in body]
+    assert sorted(received) == sorted((a, n) for a in addresses for n in range(5))
 
 
 # ----------------------------------------------------------------------------- startup

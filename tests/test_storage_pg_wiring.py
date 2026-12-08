@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app.domain.alerts import AlertKey, DeliveryState
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue
 from app.storage import pg_connection, protocols
@@ -298,6 +299,10 @@ BOUND_CALLS = {
     "recipients.deactivate_all": lambda r: r.recipients.deactivate_all(tenant_id="t"),
     "alert_log.was_sent": lambda r: r.alert_log.was_sent(*SENT, tenant_id="t"),
     "alert_log.record": lambda r: r.alert_log.record(*SENT, "failed", tenant_id="t"),
+    "outbox.enqueue": lambda r: r.outbox.enqueue([AlertKey(*SENT)], tenant_id="t"),
+    "outbox.unavailable": lambda r: r.outbox.unavailable([AlertKey(*SENT)], tenant_id="t"),
+    "outbox.claim": lambda r: r.outbox.claim([AlertKey(*SENT)], stale_after_seconds=1, tenant_id="t"),
+    "outbox.finish": lambda r: r.outbox.finish("token", DeliveryState.SENT, tenant_id="t"),
 }
 
 
@@ -321,7 +326,8 @@ def test_every_repository_method_binds_its_tenant_first(method):
 PAIRS = {"DocumentRepository": "documents", "ExtractionRepository": "extractions", "ReviewRepository": "reviews",
          "DeadlineRepository": "deadlines", "JobRepository": "jobs", "UserDirectory": "users",
          "ProfileRepository": "profiles", "ConversationRepository": "conversations",
-         "RecipientRepository": "recipients", "AlertLogRepository": "alert_log"}
+         "RecipientRepository": "recipients", "AlertLogRepository": "alert_log",
+         "AlertOutboxRepository": "outbox"}
 
 
 def _methods(cls):

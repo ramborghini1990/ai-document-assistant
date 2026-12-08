@@ -1,4 +1,5 @@
-"""The Celery task: one call to `app.services.jobs.run_job`. No retry, no logic.
+"""The Celery tasks: one call to `app.services.jobs.run_job` for a job, and one to
+`app.services.alerts.dispatch_all_tenants` for the scheduled alerts (ADR 0012). No retry, no logic.
 
 Before the pool starts, the main process checks the concurrency and sets the schema up (`prepare_worker`, ADR 0011). The
 task builds the process-wide `ServiceContext` lazily on first use (connection pool opened in the process that runs the
@@ -15,12 +16,12 @@ from typing import Any, Callable, List
 from celery.signals import worker_init, worker_process_shutdown, worker_shutdown
 
 from app.logging_config import configure_logging
-from app.services import jobs
+from app.services import alerts, jobs
 from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool, shutdown_context
 from app.services.context import ServiceContext
 from app.services.errors import NotFound
 from app.services.worker_settings import check_worker_concurrency
-from worker.celery_app import TASK_NAME, app
+from worker.celery_app import ALERT_TASK_NAME, TASK_NAME, app
 
 logger = logging.getLogger(__name__)
 
@@ -78,3 +79,12 @@ def run_job_task(job_id: str, tenant_id: str) -> None:
 
 
 run_job_celery = app.task(name=TASK_NAME, acks_late=True, max_retries=0)(run_job_task)
+
+
+def dispatch_alerts_task() -> None:
+    """Sent by beat, with no arguments. A redelivery is safe: every message is claimed before it is sent."""
+    outcomes = alerts.dispatch_all_tenants(get_context(), dry_run=False)
+    logger.info("alert_dispatch_done tenants=%d failed=%d", len(outcomes), sum(1 for o in outcomes if o.failed))
+
+
+dispatch_alerts_celery = app.task(name=ALERT_TASK_NAME, acks_late=True, max_retries=0)(dispatch_alerts_task)

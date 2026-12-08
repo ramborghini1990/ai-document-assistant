@@ -23,9 +23,13 @@ functions, and nothing above this layer touches a repository, the vector index o
   `ResultConflict`: a review answers `StaleGrid`; re-extraction and deadline sync rebuild and retry, without calling the
   model again.
 - Worker threads call only `extract_fn`; every repository write happens on the calling thread.
-- Alerts (ADR 0007): deadlines, recipients and the alert log of one dispatch all come from `ctx.repos` in
-  `ctx.tenant_id`; never mix tenants. SMTP / Twilio settings are installation-wide. A conversation is "not found" for
-  another tenant or user.
+- Alerts (ADR 0007): deadlines, recipients, the delivery outbox and the alert log of one dispatch all come from
+  `ctx.repos` in `ctx.tenant_id`; never mix tenants. SMTP / Twilio settings are installation-wide. A conversation is "not
+  found" for another tenant or user.
+- Alert delivery (ADR 0012): a real send is preceded by `outbox.claim` and followed by `outbox.finish`; never read "was
+  it sent" and then send. A claim without an outcome becomes `unknown` and is never sent again. `ctx.tenants` is read only
+  by `alerts.dispatch_all_tenants`, which the CLI and the worker task call; never an API route or the UI (a test pins
+  the callers).
 - Jobs (ADR 0003, `jobs.py`): a `submit_*` validates everything (queue, reviewer, live documents, route) before it creates
   the row, stages the bytes and enqueues; a refused request leaves no row and no staged file, but a staging or enqueue
   failure after the row exists leaves a `failed` row (`staging_failed`, propagated as a 500; `queue_unavailable`, a 503)

@@ -8,6 +8,7 @@ import pytest
 
 from app.alerts.store import upsert_deadline
 from app.database.database import create_document, create_user
+from app.domain.alerts import AlertKey, DeliveryState
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.services import alerts
@@ -142,7 +143,13 @@ def seed_once_global(repos, owners):
         for status, threshold in (("failed", 7), ("sent", 7), ("sent", -1)):
             repos.alert_log.record(f"dl-{tenant}-z.pdf", "2027-01-31", threshold, "email", "qualita@example.com", status,
                                    tenant_id=tenant)
+        repos.outbox.enqueue([delivery(tenant, 15)], tenant_id=tenant)                     # waiting
+        repos.outbox.claim([delivery(tenant, 30)], stale_after_seconds=900, tenant_id=tenant)   # never reported back
     return conversations
+
+
+def delivery(tenant, threshold):
+    return AlertKey(f"dl-{tenant}-z.pdf", "2027-01-31", threshold, "email", "qualita@example.com")
 
 
 def once_global(repos, conversations):
@@ -150,7 +157,8 @@ def once_global(repos, conversations):
                      repos.conversations.list_messages(ident, tenant_id=tenant),
                      repos.recipients.list_active(tenant_id=tenant),
                      [repos.alert_log.was_sent(f"dl-{tenant}-z.pdf", "2027-01-31", t, "email", "qualita@example.com",
-                                               tenant_id=tenant) for t in (7, -1, 30)])
+                                               tenant_id=tenant) for t in (7, -1, 30)],
+                     repos.outbox.unavailable([delivery(tenant, t) for t in (30, 15)], tenant_id=tenant))
             for tenant, ident in conversations.items()}
 
 
@@ -161,6 +169,7 @@ def test_the_once_global_tables_are_read_the_same_from_both_backends(isolated_da
     assert migrate(isolated_database).written
     assert once_global(build_postgres_repositories(), conversations) == expected
     assert expected["a"][4] == [True, True, False] and len(expected["a"][2]) == 3
+    assert expected["a"][5] == {delivery("a", 30): DeliveryState.SENDING} and count(target, "alert_outbox") == 4
     second = migrate(isolated_database)
     assert second.written and not any(second.comparison.to_insert.values())
 

@@ -55,6 +55,10 @@ def snapshot(**overrides):
         "alert_log": [{"id": "log-1", "tenant_id": "a", "deadline_id": "dl-1", "due_date": "2027-01-31",
                        "threshold_days": 7, "channel": "email", "recipient": "a@b.it", "status": "sent",
                        "error": None, "sent_at": LEGACY_STAMP}],
+        "alert_outbox": [{"id": "out-1", "tenant_id": "a", "deadline_id": "dl-1", "due_date": "2027-01-31",
+                          "threshold_days": 7, "channel": "email", "recipient": "a@b.it", "status": "sent",
+                          "claim_token": "tok-1", "claimed_at": STAMP, "attempts": 1, "last_error": None,
+                          "created_at": STAMP, "updated_at": STAMP}],
     }
     base.update(overrides)
     return base
@@ -83,7 +87,8 @@ def codes(issues):
 def test_tables_are_ordered_parents_first():
     assert [t.name for t in mp.TABLES] == [
         "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
-        "deadlines", "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log"]
+        "deadlines", "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log",
+        "alert_outbox"]
 
 
 @pytest.mark.offline
@@ -316,7 +321,7 @@ def test_a_null_source_document_id_is_never_resolved_by_filename():
 @pytest.mark.offline
 def test_a_deadline_linked_to_a_document_of_another_tenant_blocks():
     data = changed("deadlines", tenant_id="b")                          # doc-1 belongs to tenant `a`
-    data["alert_log"] = []
+    data["alert_log"] = data["alert_outbox"] = []
     built = plan(data)
     (problem,) = built.problems
     assert (problem.table, problem.key, problem.code, problem.columns) == (
@@ -327,7 +332,7 @@ def test_a_deadline_linked_to_a_document_of_another_tenant_blocks():
 @pytest.mark.offline
 def test_a_deadline_linked_to_a_missing_document_is_copied_as_stored():
     data = changed("deadlines", tenant_id="b", source_document_id="gone")
-    data["alert_log"] = []
+    data["alert_log"] = data["alert_outbox"] = []
     built = plan(data)
     assert built.problems == () and built.rows["deadlines"][0]["source_document_id"] == "gone"
 
@@ -380,7 +385,8 @@ def test_user_problems_do_not_expose_the_caller_supplied_user_id():
 
 # ----------------------------------------------------------------------------- the once installation-wide tables
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["company_profile", "conversations", "messages", "alert_recipients", "alert_log"])
+@pytest.mark.parametrize("table", ["company_profile", "conversations", "messages", "alert_recipients", "alert_log",
+                                   "alert_outbox"])
 @pytest.mark.parametrize("tenant,code", [(None, "missing_tenant"), ("  ", "blank_tenant")])
 def test_a_row_without_a_tenant_blocks(table, tenant, code):
     assert (table, code) in codes(plan(changed(table, tenant_id=tenant)).problems)
@@ -440,7 +446,7 @@ def test_a_log_entry_naming_another_tenants_deadline_blocks():
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["alert_recipients", "alert_log"])
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox"])
 def test_an_alert_row_already_in_the_target_under_another_id_is_a_conflict(table):
     built = plan()
     target = target_copy(built)
@@ -448,6 +454,20 @@ def test_an_alert_row_already_in_the_target_under_another_id_is_a_conflict(table
     found = mp.compare(built, target)
     (conflict,) = found.conflicts
     assert (conflict.table, conflict.code) == (table, "already_stored") and "a@b.it" not in repr(conflict)
+
+
+@pytest.mark.offline
+def test_a_delivery_of_another_tenants_deadline_or_in_an_unknown_state_blocks():
+    assert ("alert_outbox", "tenant_mismatch") in codes(plan(changed("alert_outbox", tenant_id="b")).problems)
+    assert codes(plan(changed("alert_outbox", status="queued")).problems) == {("alert_outbox", "invalid_content")}
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("status", ["pending", "sending", "unknown"])
+def test_an_unsettled_delivery_is_copied_as_stored(status):
+    """Dropping it would let the message go out again after the cut-over."""
+    built = plan(changed("alert_outbox", status=status))
+    assert built.problems == () and built.rows["alert_outbox"][0]["status"] == status
 
 
 @pytest.mark.offline
@@ -464,6 +484,8 @@ def test_the_alert_lookups_also_ask_for_rows_that_would_collide():
     recipients, log = mp.lookup(built, "alert_recipients"), mp.lookup(built, "alert_log")
     assert (recipients.ids, recipients.scope) == (("rcp-1",), ("a",))
     assert (log.ids, log.scope) == (("log-1",), ("dl-1",))
+    outbox = mp.lookup(built, "alert_outbox")
+    assert (outbox.ids, outbox.scope) == (("out-1",), ("dl-1",))
 
 
 @pytest.mark.offline

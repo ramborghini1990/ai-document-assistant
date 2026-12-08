@@ -21,7 +21,7 @@ TERMINAL_STATUSES: FrozenSet[JobStatus] = frozenset({JobStatus.SUCCEEDED, JobSta
 
 class JobKind(str, Enum):
     """What a job runs. Each kind calls one existing service unchanged. There is deliberately no alert-dispatch kind:
-    ADR-009 needs an outbox and a distributed lock first."""
+    the scheduled dispatch is not requested by a tenant and has its own task and delivery outbox (ADR 0012)."""
 
     INGEST_DOCUMENT = "ingest_document"
     EXTRACT_MANUAL = "extract_manual"

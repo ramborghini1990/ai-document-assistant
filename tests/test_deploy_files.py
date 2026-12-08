@@ -10,7 +10,7 @@ from app.config import get_database_url
 from app.storage.pg_schema import STATEMENTS
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_SERVICES = ("ui", "api", "worker")
+APP_SERVICES = ("ui", "api", "worker", "beat")
 BACKING_SERVICES = ("postgres", "redis")
 ROLE_SCRIPT = "deploy/postgres/10-app-role.sh"
 
@@ -34,7 +34,7 @@ def _lines(name: str):
 
 
 @pytest.mark.offline
-def test_the_stack_has_exactly_the_five_services(services):
+def test_the_stack_has_exactly_the_six_services(services):
     assert set(services) == set(APP_SERVICES + BACKING_SERVICES)
 
 
@@ -55,7 +55,7 @@ def test_services_start_in_dependency_order(services):
 
 @pytest.mark.offline
 def test_database_and_broker_ports_are_not_published(services):
-    for name in BACKING_SERVICES + ("worker",):
+    for name in BACKING_SERVICES + ("worker", "beat"):
         assert "ports" not in services[name], name
 
 
@@ -164,9 +164,17 @@ def test_compose_leaves_concurrency_to_the_configuration(services):
 
 
 @pytest.mark.offline
-def test_no_service_dispatches_alerts_on_a_schedule(services):
-    assert not any("app.alerts.run" in str(s.get("command", "")) or "beat" in str(s.get("command", ""))
-                   for s in services.values())                              # ADR-009: not before an outbox exists
+def test_only_beat_schedules_alerts_and_the_environment_file_decides_when(services):
+    """ADR 0012. One scheduler, writing its state where the container may write; the time comes from `.env` only, so the
+    stack sends nothing by itself until it is set."""
+    command = services["beat"]["command"]
+    assert command[:4] == ["celery", "-A", "worker.celery_app", "beat"]
+    assert "--schedule=/data/celerybeat-schedule" in command
+    assert not any("beat" in s["command"] or "-B" in s["command"] for n, s in services.items()
+                   if n != "beat" and "command" in s)
+    assert not any("app.alerts.run" in str(s.get("command", "")) for s in services.values())
+    assert all("ALERT_DISPATCH_TIME" not in s.get("environment", {}) for s in services.values())
+    assert "`ALERT_DISPATCH_TIME`" in _text("README.md")
 
 
 @pytest.mark.offline

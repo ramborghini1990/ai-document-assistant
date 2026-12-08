@@ -8,6 +8,7 @@ import pytest
 
 from app.alerts.store import ensure_alert_tables
 from app.database.database import create_user, init_db
+from app.domain.alerts import AlertKey
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.storage import migration_plan as mp
 from app.storage.errors import MigrationError
@@ -50,6 +51,7 @@ def test_every_migrated_table_is_read_and_the_plan_accepts_it(isolated_database)
     repos.conversations.add_messages(conversation, [("user", "domanda")], tenant_id="a")
     repos.recipients.add("email", "a@b.it", tenant_id="a")
     repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "a@b.it", "sent", tenant_id="a")
+    repos.outbox.enqueue([AlertKey("dl-1", "2027-01-31", 30, "email", "a@b.it")], tenant_id="a")
     found = read_source(isolated_database)
     assert set(found) == {t.name for t in mp.TABLES}
     assert all(found[t.name] for t in mp.TABLES)

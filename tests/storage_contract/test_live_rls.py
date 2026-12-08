@@ -12,6 +12,7 @@ import pytest
 from app.storage import pg_connection, pg_schema
 from app.storage.errors import StorageError
 from app.storage.factory import build_postgres_repositories
+from app.storage.pg_tenants import PostgresTenantDirectory
 from app.storage.pg_vectors import PostgresChunkStore
 from contract_support import admin_connection, refusal_reason, throwaway_schema
 from test_contract_tenancy import _seed
@@ -259,6 +260,17 @@ def test_the_count_flag_never_allows_a_write(server, tenant):
 def test_the_count_still_sees_the_other_tenants(server):
     assert server.repos.deadlines.count_active_other_tenants(tenant_id="a") == 1
     assert server.repos.deadlines.count_active_other_tenants(tenant_id="nessuno") == 2
+
+
+def test_the_tenant_list_names_the_tenants_with_active_deadlines_only(server, monkeypatch):
+    """The application role binds no tenant here: the read-only policy alone answers (ADR 0012)."""
+    _pool(monkeypatch, 1)
+    directory = PostgresTenantDirectory()
+    assert directory.tenants_with_active_deadlines() == ["a", "b"]
+    server.repos.deadlines.deactivate_all(tenant_id="b")
+    assert directory.tenants_with_active_deadlines() == ["a"]
+    with _session(None) as db:
+        assert [_count(db, t) for t in TABLES] == [0] * len(TABLES)   # the flag did not stay on the pooled connection
 
 
 # ----------------------------------------------------------------------------- startup

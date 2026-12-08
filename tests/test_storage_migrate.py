@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.database.database import create_document, create_user
+from app.domain.alerts import AlertKey
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.storage import migrate as cli
 from app.storage import migration_plan as mp
@@ -72,7 +73,7 @@ class FakeTarget:
     def fetch(self, table, wanted):
         assert self.database.has_schema, "reading a table that does not exist"
         key = "tenant_id" if table == "company_profile" else "id"               # one profile per tenant
-        scope = {"alert_recipients": "tenant_id", "alert_log": "deadline_id"}.get(table)
+        scope = {"alert_recipients": "tenant_id", "alert_log": "deadline_id", "alert_outbox": "deadline_id"}.get(table)
         return [dict(r) for r in self.tables.get(table, [])
                 if r.get(key) in wanted.ids or r.get("document_id") in wanted.document_ids
                 or (scope is not None and r.get(scope) in wanted.scope)]
@@ -101,6 +102,7 @@ def seed(filename="segreto.pdf"):
     repos.conversations.add_messages(conversation, [("user", "domanda riservata")], tenant_id="a")
     repos.recipients.add("email", "riservato@example.com", tenant_id="a")
     repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "riservato@example.com", "sent", tenant_id="a")
+    repos.outbox.enqueue([AlertKey("dl-1", "2027-01-31", 30, "email", "riservato@example.com")], tenant_id="a")
     return repos, user, doc
 
 
@@ -174,7 +176,7 @@ def test_one_conflict_writes_nothing(isolated_database):
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["alert_recipients", "alert_log"])
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox"])
 def test_the_same_alert_row_under_another_id_in_the_target_blocks(isolated_database, table):
     seed()
     database = FakeDatabase()

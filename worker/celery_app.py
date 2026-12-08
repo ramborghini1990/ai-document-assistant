@@ -11,17 +11,22 @@ Settings that matter (ADR 0003):
 - `worker_concurrency` is `CELERY_WORKER_CONCURRENCY` (ADR 0011): 2 by default with `DATABASE_URL`, 1 without it
   (Chroma's persistent client is not built for several writing processes). `prefetch=1`: a job waits in the broker,
   not in a busy worker. `worker/tasks.py` refuses a command-line option that goes past the limit.
+- The beat schedule (ADR 0012) holds the daily alert dispatch at `ALERT_DISPATCH_TIME` (UTC) and is empty without it.
+  `result_expires=None` keeps beat from adding a clean-up task for a result backend that does not exist.
 """
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from celery import Celery
+from celery.schedules import crontab
 
-from app.services.worker_settings import get_celery_worker_concurrency
+from app.services.worker_settings import get_alert_dispatch_time, get_celery_worker_concurrency
 
 TASK_NAME = "worker.run_job"
+ALERT_TASK_NAME = "worker.dispatch_alerts"
+ALERT_EXPIRES_SECONDS = 12 * 3600            # a dispatch nobody took by then is dropped: the next day's covers it
 QUEUE_NAME = "jobs"
 BROKER_ENV = "CELERY_BROKER_URL"
 
@@ -32,6 +37,14 @@ def broker_url(value: Optional[str] = None) -> str:
     if url is None or not url.strip():
         raise RuntimeError(f"{BROKER_ENV} is not set: give the broker URL, e.g. redis://localhost:6379/0")
     return url
+
+
+def _beat_schedule() -> Dict[str, Any]:
+    when = get_alert_dispatch_time()
+    if when is None:
+        return {}
+    return {"dispatch-alerts-daily": {"task": ALERT_TASK_NAME, "schedule": crontab(hour=when[0], minute=when[1]),
+                                      "options": {"queue": QUEUE_NAME, "expires": ALERT_EXPIRES_SECONDS}}}
 
 
 def create_celery_app(url: Optional[str] = None) -> Celery:
@@ -52,6 +65,9 @@ def create_celery_app(url: Optional[str] = None) -> Celery:
         worker_prefetch_multiplier=1,
         worker_concurrency=get_celery_worker_concurrency(),
         worker_hijack_root_logger=False,            # keep the `app` logger configured by `configure_logging()`
+        timezone="UTC",
+        beat_schedule=_beat_schedule(),
+        result_expires=None,
     )
     return application
 
