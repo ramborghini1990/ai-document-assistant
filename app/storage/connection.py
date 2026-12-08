@@ -26,3 +26,12 @@ def connection() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
+
+@contextmanager
+def write_connection() -> Iterator[sqlite3.Connection]:
+    """`connection()` that takes SQLite's write lock before the first read, so nothing the unit of work checks can
+    change before it writes (the counterpart of PostgreSQL's `FOR UPDATE`, ADR 0011)."""
+    with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn

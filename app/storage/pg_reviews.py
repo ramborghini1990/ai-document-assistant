@@ -6,11 +6,26 @@ from typing import Any, List, Optional, Sequence
 
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
-from app.storage.pg_connection import Connect, connection, tenant_session
+from app.storage.pg_connection import Connect, PgSession, connection, tenant_session
 from app.storage.pg_documents import require_live
 from app.storage.protocols import ReviewEdit, ReviewEvent
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
+
+
+def insert_events(db: PgSession, tenant: str, document_id: str, prepared: Sequence[prepare.EditRow],
+                  reviewer_id: str, reviewed_at: str) -> List[ReviewEvent]:
+    """Append prepared audit entries inside the caller's transaction, which has checked that the document is live."""
+    values = [(str(uuid.uuid4()), tenant, document_id, e.module_id, e.schema_name, e.record_key, e.source_page,
+               e.field_name, old_json, new_json, reviewer_id, reviewed_at, e.reason)
+              for e, old_json, new_json in prepared]
+    db.executemany(
+        f"INSERT INTO review_events ({rows.REVIEW_COLUMNS}) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", values)
+    stored = db.execute(
+        f"SELECT {rows.REVIEW_COLUMNS} FROM review_events WHERE id = ANY(%s::text[]) ORDER BY seq ASC",
+        ([v[0] for v in values],)).fetchall()
+    return [rows.to_event(r) for r in stored]
 
 
 class PostgresReviewRepository:
@@ -25,18 +40,9 @@ class PostgresReviewRepository:
         require_text("record_edits", "reviewer_id", reviewer_id)
         prepared = prepare.review_edits(edits)
         reviewed_at = format_timestamp(self._clock())
-        values = [(str(uuid.uuid4()), tenant, document_id, e.module_id, e.schema_name, e.record_key, e.source_page,
-                   e.field_name, old_json, new_json, reviewer_id, reviewed_at, e.reason)
-                  for e, old_json, new_json in prepared]
         with tenant_session(self._connect, tenant) as db:
             require_live(db, document_id, tenant)
-            db.executemany(
-                f"INSERT INTO review_events ({rows.REVIEW_COLUMNS}) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", values)
-            stored = db.execute(
-                f"SELECT {rows.REVIEW_COLUMNS} FROM review_events WHERE id = ANY(%s::text[]) ORDER BY seq ASC",
-                ([v[0] for v in values],)).fetchall()
-        return [rows.to_event(r) for r in stored]
+            return insert_events(db, tenant, document_id, prepared, reviewer_id, reviewed_at)
 
     def list_events(self, document_id: str, *, schema_name: Optional[str] = None,
                     record_key: Optional[str] = None, tenant_id: Optional[str] = None) -> List[ReviewEvent]:

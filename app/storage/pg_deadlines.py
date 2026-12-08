@@ -1,14 +1,46 @@
 """PostgreSQL `DeadlineRepository`: same contract as `sqlite_deadlines.py`."""
 from __future__ import annotations
 
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from app.domain.models import ExtractionResult
 from app.storage import prepare, rows
-from app.storage.errors import DeadlineIdConflict
-from app.storage.pg_connection import Connect, allow_cross_tenant_count, connection, tenant_session
-from app.storage.protocols import StoredDeadline
+from app.storage.errors import DeadlineIdConflict, ResultConflict
+from app.storage.pg_connection import Connect, PgSession, allow_cross_tenant_count, connection, tenant_session
+from app.storage.pg_documents import require_live
+from app.storage.pg_extractions import read_results
+from app.storage.protocols import DeadlineWrite, StoredDeadline
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
+
+
+Values = Tuple[str, str, str, str, str, str, str, Optional[str], Optional[int], Optional[str]]
+
+
+def _values(item: DeadlineWrite, limits: str) -> Values:
+    return (item.deadline_id, item.module_id, item.schema_name, item.field_name, item.description, item.due_date,
+            limits, item.source_document, item.source_page, item.source_document_id)
+
+
+def _upsert(db: PgSession, tenant: str, values: Values) -> None:
+    # one statement: no row comes back when the tenant guard skipped the update of someone else's id
+    written = db.execute(
+        "INSERT INTO deadlines (id, module_id, schema_name, field_name, description, due_date, thresholds, "
+        "source_document, source_page, source_document_id, tenant_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (id) DO UPDATE SET due_date = EXCLUDED.due_date, description = EXCLUDED.description, "
+        "thresholds = EXCLUDED.thresholds, active = TRUE "
+        "WHERE deadlines.tenant_id = EXCLUDED.tenant_id RETURNING id",
+        (*values, tenant)).fetchone()
+    if written is None:
+        raise DeadlineIdConflict(f"deadline id {values[0]!r} is owned by another tenant")
+
+
+def _deactivate_missing(db: PgSession, tenant: str, scope: List[str], keep: List[str]) -> int:
+    return int(db.execute(
+        "UPDATE deadlines SET active = FALSE WHERE active AND tenant_id = %s "
+        "AND source_document_id = ANY(%s::text[]) AND NOT (id = ANY(%s::text[]))",
+        (tenant, scope, keep)).rowcount)
 
 
 class PostgresDeadlineRepository:
@@ -23,18 +55,28 @@ class PostgresDeadlineRepository:
         limits = prepare.deadline(deadline_id, module_id, schema_name, field_name, description, due_date, thresholds,
                                   source_document, source_page, source_document_id)
         with tenant_session(self._connect, tenant) as db:
-            # one statement: no row comes back when the tenant guard skipped the update of someone else's id
-            written = db.execute(
-                "INSERT INTO deadlines (id, module_id, schema_name, field_name, description, due_date, thresholds, "
-                "source_document, source_page, source_document_id, tenant_id) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (id) DO UPDATE SET due_date = EXCLUDED.due_date, description = EXCLUDED.description, "
-                "thresholds = EXCLUDED.thresholds, active = TRUE "
-                "WHERE deadlines.tenant_id = EXCLUDED.tenant_id RETURNING id",
-                (deadline_id, module_id, schema_name, field_name, description, due_date, limits, source_document,
-                 source_page, source_document_id, tenant)).fetchone()
-            if written is None:
-                raise DeadlineIdConflict(f"deadline id {deadline_id!r} is owned by another tenant")
+            _upsert(db, tenant, (deadline_id, module_id, schema_name, field_name, description, due_date, limits,
+                                 source_document, source_page, source_document_id))
+
+    def sync_documents(self, deadlines: Sequence[DeadlineWrite], *,
+                       expected: Mapping[str, Mapping[str, ExtractionResult]],
+                       tenant_id: Optional[str] = None) -> int:
+        tenant = resolve_tenant(tenant_id)
+        seen = prepare.expected_results(expected)
+        prepared = prepare.deadline_writes(deadlines, seen)
+        if not seen:
+            return 0
+        scope = sorted(seen)                                             # one lock order for all writers
+        with tenant_session(self._connect, tenant) as db:
+            for document_id in scope:
+                require_live(db, document_id, tenant)
+            for document_id in scope:
+                now = read_results(db, document_id, tenant)
+                if {name: prepare.snapshot(result) for name, result in now.items()} != seen[document_id]:
+                    raise ResultConflict(f"the results of document {document_id!r} changed since they were read")
+            for item, limits in prepared:
+                _upsert(db, tenant, _values(item, limits))
+            return _deactivate_missing(db, tenant, scope, [item.deadline_id for item, _ in prepared])
 
     def list_active(self, *, tenant_id: Optional[str] = None) -> List[StoredDeadline]:
         tenant = resolve_tenant(tenant_id)
@@ -60,10 +102,7 @@ class PostgresDeadlineRepository:
         if not scope:
             return 0
         with tenant_session(self._connect, tenant) as db:
-            return int(db.execute(
-                "UPDATE deadlines SET active = FALSE WHERE active AND tenant_id = %s "
-                "AND source_document_id = ANY(%s::text[]) AND NOT (id = ANY(%s::text[]))",
-                (tenant, scope, keep)).rowcount)
+            return _deactivate_missing(db, tenant, scope, keep)
 
     def deactivate_all(self, *, tenant_id: Optional[str] = None) -> int:
         tenant = resolve_tenant(tenant_id)

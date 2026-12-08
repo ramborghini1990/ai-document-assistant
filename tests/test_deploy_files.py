@@ -154,11 +154,13 @@ def test_backing_services_keep_their_data_on_named_volumes(compose, services):
 
 
 @pytest.mark.offline
-def test_the_worker_runs_with_concurrency_one(services):
+def test_compose_leaves_concurrency_to_the_configuration(services):
+    """`CELERY_WORKER_CONCURRENCY` (ADR 0011): an option on the command line would silently override it."""
     command = services["worker"]["command"]
     assert command[:4] == ["celery", "-A", "worker.celery_app", "worker"]
-    assert command[command.index("-c") + 1] == "1"
-    assert "deploy" not in services["worker"] and "scale" not in services["worker"]
+    assert not any(part == "-c" or part.startswith(("--concurrency", "--autoscale")) for part in command)
+    assert "CELERY_WORKER_CONCURRENCY" not in services["worker"]["environment"]      # `.env` decides, via `env_file`
+    assert "`CELERY_WORKER_CONCURRENCY`" in _text("README.md")
 
 
 @pytest.mark.offline

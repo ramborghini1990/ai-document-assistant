@@ -170,6 +170,23 @@ def get_job_queue_ttl_seconds() -> int:
     return _positive_int_env("JOB_QUEUE_TTL_SECONDS", 3600)
 
 
+# --- Worker concurrency (ADR 0011). Read from the environment on every call. ---
+def check_worker_concurrency(jobs_at_once: object, *, autoscale: object = None) -> None:
+    """Without `DATABASE_URL` a worker runs one job at a time: the vectors are in Chroma's local store, which is not
+    built for several writing processes. Anything else raises `ValueError`; PostgreSQL has no such limit."""
+    if get_database_url() is None and (jobs_at_once != 1 or autoscale):
+        raise ValueError("Without DATABASE_URL a worker runs one job at a time (SQLite and Chroma's local store): "
+                         "remove CELERY_WORKER_CONCURRENCY, -c and --autoscale, or use PostgreSQL.")
+
+
+def get_celery_worker_concurrency() -> int:
+    """`CELERY_WORKER_CONCURRENCY`: how many jobs one Celery worker runs at once. Default 2 with `DATABASE_URL`, 1
+    without it. Blank, zero, not a whole number, or above 1 without `DATABASE_URL` is a configuration error."""
+    number = _whole_number_env("CELERY_WORKER_CONCURRENCY", 1 if get_database_url() is None else 2, 1)
+    check_worker_concurrency(number)
+    return number
+
+
 # --- API authentication (ADR 0009). Read from the environment on every call, like `get_db_path`. ---
 AUTH_MODES = ("jwt", "headers")
 DEFAULT_AUTH_LEEWAY_SECONDS = 30

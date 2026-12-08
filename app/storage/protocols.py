@@ -188,10 +188,10 @@ class DocumentRepository(Protocol):
                        include_removed: bool = False) -> List[StoredDocument]: ...
 
     def mark_removed(self, document_id: str, *, tenant_id: Optional[str] = None) -> None:
-        """Soft-delete the document row and hard-delete its page text and extraction records.
+        """Soft-delete the document row, hard-delete its page text and extraction records and deactivate its
+        deadlines, in one transaction.
 
         Review events are kept (audit trail). Idempotent. Raises `NotFound` for an unknown document.
-        Deactivating its deadlines is the caller's duty (`DeadlineRepository.deactivate_for_document`).
         """
         ...
 
@@ -223,6 +223,17 @@ class ExtractionRepository(Protocol):
     def load_result(self, document_id: str, schema: str, *,
                     tenant_id: Optional[str] = None) -> Optional[ExtractionResult]:
         """`None` when nothing was saved. A corrupt row raises `ValueError` naming the offending key."""
+        ...
+
+    def replace_results(self, writes: Sequence[ResultWrite], *, reviewer_id: str = "",
+                        tenant_id: Optional[str] = None) -> List[ReviewEvent]:
+        """Compare-and-set of several results with their audit events, in one transaction (ADR 0011).
+
+        Each write names in `expected` what the caller read. When one of them is no longer what is stored, raises
+        `ResultConflict`; an unknown or removed document raises `NotFound`. In both cases nothing is written, results
+        and events alike. `reviewer_id` is required as soon as a write carries edits (`ValueError`), as is a distinct
+        (document, schema) per write. Returns the appended events, in the order given.
+        """
         ...
 
     def list_schemas(self, document_id: str, *, tenant_id: Optional[str] = None) -> List[str]: ...
@@ -266,6 +277,17 @@ class ReviewEvent:
     reason: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class ResultWrite:
+    """One result of `ExtractionRepository.replace_results`: what to store for (document, `result.schema`), what the
+    caller read there (`None` = nothing was stored) and the audit entries of the change."""
+
+    document_id: str
+    result: ExtractionResult
+    expected: Optional[ExtractionResult]
+    edits: Tuple[ReviewEdit, ...] = ()
+
+
 class ReviewRepository(Protocol):
     """Append-only audit trail (ISO 14001). There is deliberately no update or delete operation: the table
     also rejects them at database level, and events outlive the removal of their document."""
@@ -305,6 +327,22 @@ class StoredDeadline:
     source_document_id: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class DeadlineWrite:
+    """One deadline of `DeadlineRepository.sync_documents`: the arguments of `upsert`, with the upload id required."""
+
+    deadline_id: str
+    module_id: str
+    schema_name: str
+    field_name: str
+    description: str
+    due_date: str
+    thresholds: Tuple[int, ...]
+    source_document_id: str
+    source_document: Optional[str] = None
+    source_page: Optional[int] = None
+
+
 class DeadlineRepository(Protocol):
     """Tenant-scoped counterpart of the deadline functions in `app.alerts.store`, with the same semantics:
     deactivation is a soft delete, `alert_log` is never touched, and an empty id scope means "nothing"."""
@@ -315,6 +353,18 @@ class DeadlineRepository(Protocol):
                tenant_id: Optional[str] = None) -> None:
         """Insert or update (due date, description, thresholds; reactivates). The id is the primary key:
         an id owned by another tenant raises `DeadlineIdConflict` and that row is left untouched."""
+        ...
+
+    def sync_documents(self, deadlines: Sequence[DeadlineWrite], *,
+                       expected: Mapping[str, Mapping[str, ExtractionResult]],
+                       tenant_id: Optional[str] = None) -> int:
+        """Make the registry of some uploads equal to `deadlines`, in one transaction (ADR 0011): upsert each and
+        deactivate every other active deadline of those uploads. Returns how many were deactivated.
+
+        `expected` names the uploads and, for each, the stored extraction results (schema -> result) the deadlines were
+        built from. Raises `ResultConflict` when they are no longer what is stored, `NotFound` for an unknown or removed
+        upload and `DeadlineIdConflict` like `upsert`; nothing is written then. Every deadline belongs to one of the
+        named uploads (`ValueError`). An empty `expected` writes nothing."""
         ...
 
     def list_active(self, *, tenant_id: Optional[str] = None) -> List[StoredDeadline]:

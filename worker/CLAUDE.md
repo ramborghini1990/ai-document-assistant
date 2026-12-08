@@ -18,8 +18,10 @@ Loaded when Claude reads or edits files in this folder. `worker/` is the Celery 
   (ADR 0006), closed on `worker_process_shutdown` / `worker_shutdown`. Do not build it at import time.
 - The app names its task module (`include=["worker.tasks"]`): the worker command imports only `worker.celery_app`.
   A new task module must be added there.
-- Concurrency stays 1 (`worker_concurrency`, prefetch 1): Chroma's local persistent client is not built for several
-  writing processes, and raising it with a Chroma server or `pgvector` has not been examined (ADR 0006, ADR 0008).
+- Concurrency is `CELERY_WORKER_CONCURRENCY` (ADR 0011): 2 by default with `DATABASE_URL`, 1 without it (Chroma's local
+  persistent client is not built for several writing processes); prefetch stays 1. `tasks.prepare_worker` (`worker_init`)
+  refuses `-c` / `--autoscale` past that limit with `SystemExit` (Celery only logs other exceptions of a signal handler)
+  and sets the schema up before the pool forks. It opens no pool: a connection must not cross the fork.
 - Upload bytes come from `JOB_STAGING_DIR`, which the API and the workers must share (one node or a shared volume).
 - Tests: `tests/worker/`. Never a real broker: the producer is tested against a recording double and the task runs eagerly
   or by a direct call. Every new task needs a test that a wrong-tenant message touches nothing.
@@ -30,7 +32,7 @@ set JOB_BACKEND=celery
 set CELERY_BROKER_URL=redis://localhost:6379/0
 set JOB_STAGING_DIR=<a directory both processes can reach>
 uvicorn api.main:app                      # the producer
-celery -A worker.celery_app worker -c 1   # the worker (on Windows add: -P solo)
+celery -A worker.celery_app worker        # the worker (on Windows add: -P solo)
 ```
 Without Redis (single node): leave `JOB_BACKEND` unset (`thread`) and run only `uvicorn api.main:app`.
 

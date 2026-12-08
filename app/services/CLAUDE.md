@@ -17,7 +17,11 @@ functions, and nothing above this layer touches a repository, the vector index o
   It refuses a search that includes a live document without vectors: never answer from the rest.
 - Store and return: a service never changes a field status, and a derivation never overwrites EXTRACTED / EDITED.
   A record without `source_document_id` is rejected, never stamped by guess.
-- Review saves write the audit events first, then the result (a crash may over-report an edit, never lose one).
+- Other processes write the same documents (ADR 0011). A write that depends on what was read is one compare-and-set:
+  `extractions.replace_results` (results with their audit events) and `deadlines.sync_documents`, with the read of
+  `extraction.read_results` as `expected`. Never read, then `save_result` / `record_edits` / `upsert` separately. On
+  `ResultConflict`: a review answers `StaleGrid`; re-extraction and deadline sync rebuild and retry, without calling the
+  model again.
 - Worker threads call only `extract_fn`; every repository write happens on the calling thread.
 - Alerts (ADR 0007): deadlines, recipients and the alert log of one dispatch all come from `ctx.repos` in
   `ctx.tenant_id`; never mix tenants. SMTP / Twilio settings are installation-wide. A conversation is "not found" for

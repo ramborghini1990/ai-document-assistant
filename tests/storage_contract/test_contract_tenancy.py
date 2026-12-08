@@ -8,6 +8,7 @@ import pytest
 from app.domain.jobs import JobStatus
 from app.storage import protocols
 from app.storage.errors import DeadlineIdConflict, DocumentIdConflict, NotFound
+from app.storage.protocols import ResultWrite
 from contract_support import edit, result
 
 REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protocols.ExtractionRepository,
@@ -53,10 +54,14 @@ CALLS = {
     "extractions.load_result": (lambda r, s, t: r.extractions.load_result(s.doc, "schema_x", tenant_id=t), None),
     "extractions.list_schemas": (lambda r, s, t: r.extractions.list_schemas(s.doc, tenant_id=t), []),
     "extractions.delete_for_document": (lambda r, s, t: r.extractions.delete_for_document(s.doc, tenant_id=t), 0),
+    "extractions.replace_results": (lambda r, s, t: r.extractions.replace_results(
+        [ResultWrite(s.doc, result(s.doc, "p1-r2"), result(s.doc))], tenant_id=t), NotFound),
     "reviews.record_edits": (lambda r, s, t: r.reviews.record_edits(s.doc, [edit()], reviewer_id="rev", tenant_id=t),
                              NotFound),
     "reviews.list_events": (lambda r, s, t: r.reviews.list_events(s.doc, tenant_id=t), []),
     "deadlines.upsert": (_upsert, DeadlineIdConflict),
+    "deadlines.sync_documents": (lambda r, s, t: r.deadlines.sync_documents(
+        [], expected={s.doc: {"schema_x": result(s.doc)}}, tenant_id=t), NotFound),
     "deadlines.list_active": (lambda r, s, t: r.deadlines.list_active(tenant_id=t), []),
     "deadlines.deactivate_for_document": (lambda r, s, t: r.deadlines.deactivate_for_document(s.doc, tenant_id=t), 0),
     "deadlines.deactivate_missing": (lambda r, s, t: r.deadlines.deactivate_missing([], [s.doc], tenant_id=t), 0),

@@ -1,4 +1,4 @@
-"""The Celery application. `celery -A worker.celery_app worker -c 1` serves it (on Windows add `-P solo`).
+"""The Celery application. `celery -A worker.celery_app worker` serves it (on Windows add `-P solo`).
 
 Built on import, and it needs `CELERY_BROKER_URL` (for example `redis://localhost:6379/0`): there is no default broker, so a
 missing URL is a clear startup error. Creating the app opens no connection.
@@ -8,8 +8,9 @@ Settings that matter (ADR 0003):
 - `acks_late` + `reject_on_worker_lost`: a message is acknowledged after the job ran, so a killed worker's job is
   redelivered; `jobs.run_job` claims a job with a compare-and-set, so a redelivery cannot run the work twice.
 - No result backend (`task_ignore_result`): job state and errors live in the tenant-scoped `jobs` table.
-- One process, one job at a time (`worker_concurrency=1`, `prefetch=1`): Chroma's persistent client (SQLite installs) is
-  not built for several writing processes. Raising it with a vector server or `pgvector` (ADR 0008) was not examined.
+- `worker_concurrency` is `CELERY_WORKER_CONCURRENCY` (ADR 0011): 2 by default with `DATABASE_URL`, 1 without it
+  (Chroma's persistent client is not built for several writing processes). `prefetch=1`: a job waits in the broker,
+  not in a busy worker. `worker/tasks.py` refuses a command-line option that goes past the limit.
 """
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ import os
 from typing import Optional
 
 from celery import Celery
+
+from app.services.worker_settings import get_celery_worker_concurrency
 
 TASK_NAME = "worker.run_job"
 QUEUE_NAME = "jobs"
@@ -47,7 +50,7 @@ def create_celery_app(url: Optional[str] = None) -> Celery:
         broker_connection_timeout=3,
         broker_connection_retry_on_startup=True,
         worker_prefetch_multiplier=1,
-        worker_concurrency=1,
+        worker_concurrency=get_celery_worker_concurrency(),
         worker_hijack_root_logger=False,            # keep the `app` logger configured by `configure_logging()`
     )
     return application

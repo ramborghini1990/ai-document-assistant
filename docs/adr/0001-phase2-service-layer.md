@@ -198,3 +198,7 @@ scans its imports: only `app.ui`, `app.services`, `app.logging_config`). Decided
 | `deadlines.sync_deadlines` / `clear_registry` | `sync_deadlines_to_db` call sites, registry button | done |
 | `alerts.*` | Avvisi page (recipients, channels, dispatch) | done |
 | `profile.load_profile` / `save_profile`, `catalog.*` | profile page, registry imports | done |
+
+## Addendum (2026-12-08): audit and result in one transaction
+Review saves and re-extraction now write the audit events and the result together (`replace_results`, ADR 0011), instead
+of "audit first, then the result".

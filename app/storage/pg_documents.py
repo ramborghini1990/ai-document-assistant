@@ -84,6 +84,8 @@ class PostgresDocumentRepository:
             if row["removed_at"] is None:
                 db.execute("UPDATE documents SET removed_at = %s WHERE id = %s AND tenant_id = %s", (now, *scope))
             # same transaction as the soft delete; review_events are deliberately left alone (audit trail)
+            db.execute("UPDATE deadlines SET active = FALSE WHERE active AND source_document_id = %s "
+                       "AND tenant_id = %s", scope)
             db.execute("DELETE FROM document_pages WHERE document_id = %s AND tenant_id = %s", scope)
             db.execute("DELETE FROM document_chunks WHERE document_id = %s AND tenant_id = %s", scope)
             db.execute("DELETE FROM extraction_records WHERE document_id = %s AND tenant_id = %s", scope)

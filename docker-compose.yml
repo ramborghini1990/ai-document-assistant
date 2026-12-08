@@ -107,8 +107,8 @@ services:
 
   worker:
     <<: *app
-    # one job at a time (ADR 0003); do not scale this service
-    command: ["celery", "-A", "worker.celery_app", "worker", "-c", "1", "--loglevel=INFO"]
+    # CELERY_WORKER_CONCURRENCY in .env (default 2 here, with PostgreSQL) says how many jobs run at once (ADR 0011)
+    command: ["celery", "-A", "worker.celery_app", "worker", "--loglevel=INFO"]
     depends_on:
       api:
         condition: service_healthy

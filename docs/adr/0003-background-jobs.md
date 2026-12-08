@@ -86,3 +86,6 @@ A **job** is one row in a new tenant-scoped `jobs` table (`JobRepository`, `app/
 - Store the upload as a BLOB in `jobs`: no shared filesystem needed, but up to 25 MiB per row in the WAL; rejected for now.
 - Celery result backend for state: loses the tenant-scoped, restart-proof record and ties status to Redis; rejected.
 - Statically import the Celery queue in `api/` or `bootstrap.py`: breaks the layering rule (api / services stay free of `worker/`).
+
+## Addendum (2026-12-08): worker concurrency
+With `DATABASE_URL` the worker runs 2 jobs at once by default (`CELERY_WORKER_CONCURRENCY`, ADR 0011).

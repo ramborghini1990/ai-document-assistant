@@ -7,12 +7,20 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
-from app.storage.connection import connection
+from app.storage.connection import connection, write_connection
 from app.storage.errors import DocumentIdConflict, NotFound
 from app.storage.protocols import StoredDocument
 from app.storage.schema import LEGACY_PAGES_TABLE
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
+
+
+def require_live(conn: sqlite3.Connection, document_id: str, tenant: str) -> None:
+    """`NotFound` when the document is unknown, removed or of another tenant. Call inside `write_connection()`."""
+    doc = conn.execute("SELECT removed_at FROM documents WHERE id = ? AND tenant_id = ?",
+                       (document_id, tenant)).fetchone()
+    if doc is None or doc["removed_at"] is not None:
+        raise NotFound(f"document {document_id!r} not found")
 
 
 class SqliteDocumentRepository:
@@ -66,7 +74,7 @@ class SqliteDocumentRepository:
         tenant = resolve_tenant(tenant_id)
         require_text("mark_removed", "document_id", document_id)
         now = format_timestamp(self._clock())
-        with connection() as conn:
+        with write_connection() as conn:
             row = conn.execute("SELECT removed_at FROM documents WHERE id = ? AND tenant_id = ?",
                                (document_id, tenant)).fetchone()
             if row is None:
@@ -75,6 +83,8 @@ class SqliteDocumentRepository:
                 conn.execute("UPDATE documents SET removed_at = ? WHERE id = ? AND tenant_id = ?",
                              (now, document_id, tenant))
             # same transaction as the soft delete; review_events are deliberately left alone (audit trail)
+            conn.execute("UPDATE deadlines SET active = 0 WHERE active = 1 AND source_document_id = ? "
+                         "AND tenant_id = ?", (document_id, tenant))
             conn.execute("DELETE FROM document_pages WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
             # the copy kept by the page-table upgrade has no tenant column: ownership was checked above
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
@@ -90,11 +100,8 @@ class SqliteDocumentRepository:
         tenant = resolve_tenant(tenant_id)
         require_text("save_pages", "document_id", document_id)
         prepared = prepare.pages(pages)
-        with connection() as conn:
-            doc = conn.execute("SELECT removed_at FROM documents WHERE id = ? AND tenant_id = ?",
-                               (document_id, tenant)).fetchone()
-            if doc is None or doc["removed_at"] is not None:
-                raise NotFound(f"document {document_id!r} not found")
+        with write_connection() as conn:
+            require_live(conn, document_id, tenant)
             conn.execute("DELETE FROM document_pages WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
             conn.executemany(
                 "INSERT INTO document_pages (tenant_id, document_id, page_index, page_number, text, extra_json) "

@@ -40,7 +40,7 @@ from app.services.context import ServiceContext
 from app.services.dashboard import dashboard_kpis
 from app.services.deadlines import clear_registry, sync_deadlines
 from app.services.errors import (AmbiguousDocumentNames, DispatchBlocked, ExtractionFailed, InvalidRecipient,
-                                 NoDocuments, NotFound, ReviewRejected)
+                                 NoDocuments, NotFound, ReviewRejected, StaleGrid)
 from app.services.extraction import load_payload, run_manual_extraction, run_pipeline_extraction
 from app.services.ingestion import ingest_document, list_workspace, remove_document, reset_workspace
 from app.services.profile import load_profile, save_profile
@@ -198,7 +198,11 @@ def render_platform_pipeline(ctx: ServiceContext, docs, preferred_module: str) -
                         status.update(label="Nessun documento nuovo da analizzare.", state="complete", expanded=False)
 
             show_pipeline_stage(stage_bar, stage_caption, 1)                      # 40% - checks & deadline sync
-            n_dl = sync_deadlines(ctx, ids)
+            try:
+                n_dl = sync_deadlines(ctx, ids)
+            except StaleGrid as exc:
+                st.warning(str(exc))
+                return
             show_pipeline_stage(stage_bar, stage_caption, 2)                      # 70% - Excel + trend charts
             ss.platform_report = build_platform_report(ctx, ids, effective, preferred_module, ss.export_fields)
             show_pipeline_stage(stage_bar, stage_caption, 3)                      # 90% - Word report
@@ -604,6 +608,9 @@ def render_ui():
                 save_review_grid(ctx, ss.document_ids, mid, schema_name, edited_df)
             except (ReviewRejected, AmbiguousDocumentNames) as exc:
                 st.warning(str(exc))
+            except StaleGrid as exc:
+                _bump_editor_versions([(mid, schema_name)])      # a new editor: never replay old row positions
+                st.warning(str(exc))
             st.caption("Le modifiche manuali vengono normalizzate nuovamente e i campi derivati sono ricalcolati dal motore esistente. "
                        "Le nuove righe devono indicare il documento di origine.")
             fields = schema.ordered_field_names()
@@ -629,9 +636,13 @@ def render_ui():
         c_sync, c_sim = st.columns(2, gap="large")
         with c_sync:
             if st.button("Sincronizza scadenze dai record", icon=":material/sync:", use_container_width=True):
-                count = sync_deadlines(ctx, ss.document_ids)
-                st.success(f"Scadenze sincronizzate: {count}")
-                st.rerun()
+                try:
+                    count = sync_deadlines(ctx, ss.document_ids)
+                except StaleGrid as exc:
+                    st.warning(str(exc))
+                else:
+                    st.success(f"Scadenze sincronizzate: {count}")
+                    st.rerun()
         with c_sim:
             if st.button("Simula invio (dry-run)", icon=":material/science:", use_container_width=True):
                 ss.last_dispatch_result = ("dry_run", alerts.simulate_dispatch(ctx).stats)

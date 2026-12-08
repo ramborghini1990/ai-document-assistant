@@ -2,6 +2,8 @@
 
 Results are persisted per (document, schema) through `repos.extractions`, so the repository is the single source of
 truth: `load_payload` rebuilds the aggregated `{module: {schema: result}}` view the exporters and the chat consume.
+A result is replaced by compare-and-set together with the audit of the edits it discards (`replace_results`,
+ADR 0011): other processes write the same documents.
 Worker threads run only the injected `extract_fn` (checked per record); every repository write is done afterwards on
 the calling thread.
 """
@@ -18,31 +20,49 @@ from app.services.errors import ExtractionFailed, NoDocuments, ReviewRejected
 from app.services.ingestion import live_documents, stored_ids_by_name
 from app.services.ports import ExtractFn
 from app.services.results import ExtractionOutcome, Route
-from app.storage.protocols import ReviewEdit, StoredDocument
+from app.storage.errors import NotFound, ResultConflict
+from app.storage.protocols import ResultWrite, ReviewEdit, StoredDocument
 
 logger = logging.getLogger(__name__)
 
 TaskProgress = Callable[[int, int, str, str, Optional[str]], None]       # done, total, document, schema, error
 DocProgress = Callable[[int, int, str, Optional[str]], None]             # done, total, document, error
 Payload = Dict[str, Dict[str, Dict[str, Any]]]
+Snapshot = Dict[str, Dict[str, ExtractionResult]]                         # document id -> schema -> stored result
 
 REEXTRACTED = "reextracted"
 ROUTE_CHANGED = "route_changed"
+SAVE_ATTEMPTS = 3
+REMOVED_MEANWHILE = "Documento rimosso durante l'analisi: il risultato non è stato salvato."
+CHANGED_MEANWHILE = ("I record sono cambiati più volte durante il salvataggio: il risultato non è stato salvato. "
+                     "Ripeti l'analisi del documento.")
 _ABSENT = FieldValue(raw_value=None, normalized_value=None, status=FieldStatus.MISSING)
 
 
 # ----------------------------------------------------------------------------- reading
-def load_payload(ctx: ServiceContext, document_ids: Sequence[str]) -> Payload:
-    """`{module_id: {schema: result}}` for these documents, rebuilt from the repository. Same shape as the old
-    `collect_payload` output: records sorted by (document, page), `errors` and `processed_documents` merged."""
-    grouped: Dict[Route, Dict[str, Any]] = {}
-    for doc in live_documents(ctx, document_ids):
+def read_results(ctx: ServiceContext, docs: Sequence[StoredDocument]) -> Snapshot:
+    """Every stored result of these documents, emptied ones included, as they are now. A caller that writes back passes
+    what it read here as `expected`, so a change made in between is refused (ADR 0011)."""
+    out: Snapshot = {}
+    for doc in docs:
+        found = out.setdefault(doc.document_id, {})
         for schema in ctx.repos.extractions.list_schemas(doc.document_id, tenant_id=ctx.tenant_id):
             result = ctx.repos.extractions.load_result(doc.document_id, schema, tenant_id=ctx.tenant_id)
-            if result is None or not (result.records or result.errors or result.processed_documents):
+            if result is not None:
+                found[schema] = result
+    return out
+
+
+def build_payload(results: Snapshot) -> Payload:
+    """`{module_id: {schema: result}}` of a snapshot. Same shape as the old `collect_payload` output: records sorted
+    by (document, page), `errors` and `processed_documents` merged."""
+    grouped: Dict[Route, Dict[str, Any]] = {}
+    for document_id, by_schema in results.items():
+        for schema, result in by_schema.items():
+            if not (result.records or result.errors or result.processed_documents):
                 continue                                                  # an evicted (emptied) result
             if result.module_id is None:
-                raise ValueError(f"stored result {doc.document_id}/{schema} has no module_id")
+                raise ValueError(f"stored result {document_id}/{schema} has no module_id")
             entry = grouped.setdefault((result.module_id, schema), {
                 "schema": schema, "module_id": result.module_id, "records": [], "errors": {},
                 "processed_documents": []})
@@ -56,6 +76,11 @@ def load_payload(ctx: ServiceContext, document_ids: Sequence[str]) -> Payload:
         entry["processed_documents"] = sorted(set(entry["processed_documents"]))
         payload.setdefault(module_id, {})[schema] = entry
     return payload
+
+
+def load_payload(ctx: ServiceContext, document_ids: Sequence[str]) -> Payload:
+    """`build_payload` of what the repository holds now for these documents (removed and foreign ids are skipped)."""
+    return build_payload(read_results(ctx, live_documents(ctx, document_ids)))
 
 
 def load_records(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str) -> List[Dict[str, Any]]:
@@ -108,15 +133,14 @@ def _require_reviewer_for_edits(ctx: ServiceContext, targets: Sequence[Tuple[Sto
             raise ReviewRejected("Impossibile sostituire valori revisionati: revisore non identificato.")
 
 
-def _audit_discarded_edits(ctx: ServiceContext, doc: StoredDocument, route: Route,
-                           new_records: Sequence[Record], reason: str) -> None:
-    """Append one review event per EDITED value of the stored result that is about to be replaced. The new value is the
+def _discarded_edits(old: Optional[ExtractionResult], route: Route, new_records: Sequence[Record],
+                     reason: str) -> List[ReviewEdit]:
+    """One review entry per EDITED value of the stored result `old` that a replacement throws away. The new value is the
     same field of the record with the same `record_key` in `new_records`, or MISSING when there is none (a failed
-    extraction, an evicted route, a hand-added row). Written before the replacement, so a crash can over-report."""
+    extraction, an evicted route, a hand-added row)."""
     module_id, schema = route
-    old = ctx.repos.extractions.load_result(doc.document_id, schema, tenant_id=ctx.tenant_id)
     if old is None:
-        return
+        return []
     by_key = {r.record_key: r for r in new_records if r.record_key}
     edits: List[ReviewEdit] = []
     for record in old.records:
@@ -128,18 +152,41 @@ def _audit_discarded_edits(ctx: ServiceContext, doc: StoredDocument, route: Rout
             edits.append(ReviewEdit(schema_name=schema, field_name=name, new_value=new_value or _ABSENT,
                                     old_value=value, module_id=module_id, record_key=record.record_key,
                                     source_page=record.source_page, reason=reason))
-    if not edits:
-        return
-    if not ctx.reviewer_id.strip():
+    return edits
+
+
+def _replace_once(ctx: ServiceContext, doc: StoredDocument, route: Route, result: ExtractionResult,
+                  reason: str) -> None:
+    old = ctx.repos.extractions.load_result(doc.document_id, route[1], tenant_id=ctx.tenant_id)
+    edits = _discarded_edits(old, route, result.records, reason)
+    if edits and not ctx.reviewer_id.strip():
         raise ReviewRejected("Impossibile sostituire valori revisionati: revisore non identificato.")
-    ctx.repos.reviews.record_edits(doc.document_id, edits, reviewer_id=ctx.reviewer_id, tenant_id=ctx.tenant_id)
+    ctx.repos.extractions.replace_results([ResultWrite(doc.document_id, result, old, tuple(edits))],
+                                          reviewer_id=ctx.reviewer_id, tenant_id=ctx.tenant_id)
+
+
+def _replace(ctx: ServiceContext, doc: StoredDocument, route: Route, result: ExtractionResult, reason: str) -> None:
+    """Replace the stored result of (document, schema), auditing the EDITED values it discards, in one write. When the
+    stored result changed after it was read (a review saved meanwhile), it is read again, so those edits are audited
+    too; the extraction itself is never repeated. `ResultConflict` after `SAVE_ATTEMPTS`, `NotFound` for a document
+    removed meanwhile."""
+    for attempt in range(1, SAVE_ATTEMPTS):
+        try:
+            _replace_once(ctx, doc, route, result, reason)
+            return
+        except ResultConflict:
+            logger.warning("result_changed_during_save document_id=%s schema=%s attempt=%d",
+                           doc.document_id, route[1], attempt)
+    _replace_once(ctx, doc, route, result, reason)
 
 
 def _persist_batch(ctx: ServiceContext, results: Mapping[Route, Dict[str, Any]],
                    docs_by_name: Mapping[str, StoredDocument]) -> Tuple[int, Dict[str, str], List[Route], List[Tuple[str, Route]]]:
     """Save every processed or failed document of the batch under its own id. A failed document replaces its previous
-    result for that schema with the error (as the old `merge_result` did). Returns (records saved, errors by name,
-    changed routes, (document id, route) of the documents extracted)."""
+    result for that schema with the error (as the old `merge_result` did). A document that cannot be saved (removed
+    meanwhile, changing too often, or holding new edits that a blank reviewer may not discard) is reported in the errors
+    and the others are still saved. Returns (records saved,
+    errors by name, changed routes, (document id, route) of the documents extracted)."""
     total = 0
     errors: Dict[str, str] = {}
     changed: List[Route] = []
@@ -158,25 +205,39 @@ def _persist_batch(ctx: ServiceContext, results: Mapping[Route, Dict[str, Any]],
                                 if r.get("source_document_id") == doc.document_id)
                 result = ExtractionResult(schema=schema, module_id=module_id, records=records,
                                           processed_documents=(name,))
-                total += len(records)
+            try:
+                _replace(ctx, doc, route, result, REEXTRACTED)
+            except NotFound:
+                errors.setdefault(name, REMOVED_MEANWHILE)
+                continue
+            except ResultConflict:
+                errors.setdefault(name, CHANGED_MEANWHILE)
+                continue
+            except ReviewRejected as exc:        # a blank reviewer met edits saved after the check of the request
+                errors.setdefault(name, str(exc))
+                continue
+            if error is None:
+                total += len(result.records)
                 done.append((doc.document_id, route))
-            _audit_discarded_edits(ctx, doc, route, result.records, REEXTRACTED)
-            ctx.repos.extractions.save_result(doc.document_id, result, tenant_id=ctx.tenant_id)
-        if names and route not in changed:
-            changed.append(route)
+            if route not in changed:
+                changed.append(route)
     return total, errors, changed, done
 
 
 def _evict(ctx: ServiceContext, doc: StoredDocument, route: Route) -> bool:
     """Empty the stored result of (document, schema). The repository has no per-schema delete, so an empty result is
-    saved; `load_payload` ignores empty results. Returns True when something was stored there."""
+    saved; `load_payload` ignores empty results. Returns True when something was stored there. `ExtractionFailed`
+    when the result keeps changing (nothing was evicted for this document, and no model was called yet)."""
     module_id, schema = route
     existing = ctx.repos.extractions.load_result(doc.document_id, schema, tenant_id=ctx.tenant_id)
     if existing is None or not (existing.records or existing.errors or existing.processed_documents):
         return False
-    _audit_discarded_edits(ctx, doc, route, (), ROUTE_CHANGED)
-    ctx.repos.extractions.save_result(doc.document_id, ExtractionResult(schema=schema, module_id=module_id),
-                                      tenant_id=ctx.tenant_id)
+    try:
+        _replace(ctx, doc, route, ExtractionResult(schema=schema, module_id=module_id), ROUTE_CHANGED)
+    except NotFound:
+        return False                                                   # removed meanwhile: nothing left to evict
+    except ResultConflict as exc:
+        raise ExtractionFailed(f"I record di {doc.filename} stanno cambiando: ripeti l'analisi.") from exc
     return True
 
 

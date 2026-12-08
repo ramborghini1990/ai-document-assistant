@@ -126,3 +126,7 @@ is unchanged, so this widens what an unauthenticated caller can do (ADR 0007, Co
 ## Addendum (2026-12-04): authentication
 The trust model is superseded by ADR 0009: by default every `/v1` call needs a verified bearer token. Trusting
 `X-Tenant-ID` / `X-Reviewer-ID` is now the explicit `AUTH_MODE=headers`, refused when `DATABASE_URL` is set.
+
+## Addendum (2026-12-08): review concurrency closed
+The version check, the `_rid` pairing and the write now rest on one read, and the write is a compare-and-set
+(ADR 0011). A change in between answers 409 `stale_grid`; so can `POST /v1/deadlines/sync` when records keep changing.

@@ -23,7 +23,7 @@ def list_deadlines(ctx: Ctx) -> List[DeadlineOut]:
 @router.post("/sync", dependencies=[allow(Permission.EXTRACTION_RUN)])
 def sync_deadlines(body: DeadlineSyncIn, ctx: Ctx) -> DeadlineSyncOut:
     """Mirror the stored records of these documents into the registry and deactivate the stale deadlines of these
-    uploads (by upload id only)."""
+    uploads (by upload id only). 409 `stale_grid` when the records keep changing while it runs: repeat it."""
     docs = ingestion.require_live_documents(ctx, body.document_ids)
     return DeadlineSyncOut(live_deadlines=deadlines_service.sync_deadlines(ctx, [d.document_id for d in docs]))
 

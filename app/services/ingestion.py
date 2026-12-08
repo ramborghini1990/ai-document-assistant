@@ -80,8 +80,9 @@ def _roll_back(ctx: ServiceContext, document_id: str) -> None:
 
 def remove_document(ctx: ServiceContext, document_id: str) -> None:
     """Remove one upload: deactivate its deadlines, delete its chunks (by id), then soft-delete the row (which also
-    drops its page text and extraction records). Review events stay (audit trail). Raises `NotFound` for an unknown,
-    already removed or foreign-tenant document, and then touches nothing."""
+    drops its page text and extraction records, and deactivates the deadlines again in the same transaction, so a sync
+    that ran in between leaves none active, ADR 0011). Review events stay (audit trail). Raises `NotFound` for an
+    unknown, already removed or foreign-tenant document, and then touches nothing."""
     if ctx.repos.documents.get(document_id, tenant_id=ctx.tenant_id) is None:
         raise NotFound(f"document {document_id!r} not found")
     ctx.repos.deadlines.deactivate_for_document(document_id, tenant_id=ctx.tenant_id)

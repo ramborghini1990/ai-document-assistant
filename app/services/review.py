@@ -1,9 +1,10 @@
 """Human review of extracted records (replaces the data-editor block of the Streamlit module).
 
 The grid is a view of the persisted records. Saving re-normalises every cell with the existing deterministic engine
-(`dataframe_to_records`), diffs the outcome against what is stored, appends one audit event per changed field and then
-saves the document's result. Saving an unchanged grid writes nothing, so a UI that submits the grid on every rerun
-cannot flood the audit trail.
+(`dataframe_to_records`), diffs the outcome against what is stored and writes the changed results with one audit event
+per changed field. Saving an unchanged grid writes nothing, so a UI that submits the grid on every rerun cannot flood
+the audit trail. Results and events are one compare-and-set transaction against what was read (ADR 0011): a change
+made by someone else in between raises `StaleGrid` and nothing is written.
 """
 from __future__ import annotations
 
@@ -18,14 +19,15 @@ from app.extraction.registry import SchemaDef, resolve_schema
 from app.extraction.review import dataframe_to_records, records_to_dataframe
 from app.services.context import ServiceContext
 from app.services.errors import ReviewRejected, StaleGrid
-from app.services.extraction import load_records
+from app.services.extraction import Snapshot, build_payload, load_records, read_results
 from app.services.ingestion import live_documents, stored_ids_by_name
 from app.services.results import ReviewOutcome
-from app.storage.errors import NotFound
-from app.storage.protocols import ReviewEdit, ReviewEvent
+from app.storage.errors import NotFound, ResultConflict
+from app.storage.protocols import ResultWrite, ReviewEdit, ReviewEvent, StoredDocument
 
 ROW_ADDED = "row_added"
 ROW_DELETED = "row_deleted"
+STALE_MESSAGE = "La griglia è cambiata dopo la lettura: ricarica i dati e ripeti le modifiche."
 _ABSENT = FieldValue(raw_value=None, normalized_value=None, status=FieldStatus.MISSING)
 
 
@@ -79,6 +81,15 @@ def _field_edits(schema: SchemaDef, module_id: str, original: Optional[Dict[str,
     return out
 
 
+def _read(ctx: ServiceContext, document_ids: Sequence[str], module_id: str,
+          schema_name: str) -> Tuple[List[StoredDocument], Snapshot, List[Dict[str, Any]]]:
+    """One read of the workspace: its documents, their stored results and the records of the grid, in grid order. The
+    version, the `_rid` pairing and the write are all based on this same read."""
+    docs = live_documents(ctx, document_ids)
+    results = read_results(ctx, docs)
+    return docs, results, list(build_payload(results).get(module_id, {}).get(schema_name, {}).get("records", []))
+
+
 def save_review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
                      edited: pd.DataFrame) -> ReviewOutcome:
     """Persist the edited grid of one schema.
@@ -87,12 +98,19 @@ def save_review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id
     - A row added by hand must name one live document of the workspace in `source_document`; it gets that document's
       id. A blank or unknown name raises `ReviewRejected` and nothing is written (the id is never guessed).
     - A row removed from the grid is audited as per-field edits to MISSING with reason "row_deleted".
-    Raises `ReviewRejected` before any write when the reviewer is blank or a row is invalid.
+    Raises `ReviewRejected` before any write when the reviewer is blank or a row is invalid, `StaleGrid` when the
+    stored records change while saving and `NotFound` when a document is removed meanwhile; nothing is written then.
     """
     schema = _schema(module_id, schema_name)
-    docs = live_documents(ctx, document_ids)
+    return _save_grid(ctx, schema, module_id, _read(ctx, document_ids, module_id, schema_name), edited)
+
+
+def _save_grid(ctx: ServiceContext, schema: SchemaDef, module_id: str,
+               read: Tuple[List[StoredDocument], Snapshot, List[Dict[str, Any]]],
+               edited: pd.DataFrame) -> ReviewOutcome:
+    docs, results, original = read
+    schema_name = schema.name
     by_name = stored_ids_by_name(docs)
-    original = load_records(ctx, document_ids, module_id, schema_name)
 
     rows = [row for _, row in edited.iterrows()]
     pairing: List[Optional[int]] = []
@@ -146,19 +164,20 @@ def save_review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id
     if not ctx.reviewer_id.strip():
         raise ReviewRejected("Impossibile salvare la revisione: revisore non identificato.")
 
-    events = 0
+    writes: List[ResultWrite] = []
     for document_id, doc_edits, records in plans:
-        if doc_edits:                                     # audit first: a crash may over-report, never lose an edit
-            events += len(ctx.repos.reviews.record_edits(document_id, doc_edits, reviewer_id=ctx.reviewer_id,
-                                                         tenant_id=ctx.tenant_id))
-        existing = ctx.repos.extractions.load_result(document_id, schema_name, tenant_id=ctx.tenant_id)
-        ctx.repos.extractions.save_result(
+        existing = results.get(document_id, {}).get(schema_name)
+        writes.append(ResultWrite(
             document_id,
             ExtractionResult(schema=schema_name, module_id=module_id, records=records,
                              errors=None if existing is None else existing.errors,
                              processed_documents=None if existing is None else existing.processed_documents),
-            tenant_id=ctx.tenant_id)
-    return ReviewOutcome(changed=True, saved_documents=len(plans), events=events)
+            existing, tuple(doc_edits)))
+    try:
+        events = ctx.repos.extractions.replace_results(writes, reviewer_id=ctx.reviewer_id, tenant_id=ctx.tenant_id)
+    except ResultConflict as exc:
+        raise StaleGrid(STALE_MESSAGE) from exc
+    return ReviewOutcome(changed=True, saved_documents=len(plans), events=len(events))
 
 
 # ----------------------------------------------------------------------------- JSON adapters (API)
@@ -169,14 +188,17 @@ def review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id: str
     return [{str(column): value for column, value in row.items()} for row in grid.to_dict(orient="records")]
 
 
+def _version(records: Sequence[Mapping[str, Any]]) -> str:
+    canonical = json.dumps(records, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def grid_version(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str) -> str:
     """A fingerprint of the stored records the review grid is built from (SHA-256 of their canonical JSON, in grid
     order). It changes whenever a record is added, removed, re-extracted or reviewed, so a caller that holds a grid can
     tell that its row positions (`_rid`) are no longer valid."""
     _schema(module_id, schema_name)
-    records = load_records(ctx, document_ids, module_id, schema_name)
-    canonical = json.dumps(records, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return _version(load_records(ctx, document_ids, module_id, schema_name))
 
 
 def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
@@ -188,11 +210,12 @@ def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id
 
     `expected_version` (from `grid_version`, taken when the caller read the grid): when given and different from the
     current one, raises `StaleGrid` before anything is written, because `_rid` is a position in the current records and
-    would pair the edits with the wrong records. The check and the write are two steps, not one transaction: a change
-    landing in between is still possible and is narrowed, not closed (ADR 0002)."""
+    would pair the edits with the wrong records. The version is checked against the same read the rows are paired
+    with, and the write is refused (`StaleGrid`) when the stored records changed after that read (ADR 0011)."""
     schema = _schema(module_id, schema_name)
-    if expected_version is not None and expected_version != grid_version(ctx, document_ids, module_id, schema_name):
-        raise StaleGrid("La griglia è cambiata dopo la lettura: ricarica i dati e ripeti le modifiche.")
+    read = _read(ctx, document_ids, module_id, schema_name)
+    if expected_version is not None and expected_version != _version(read[2]):
+        raise StaleGrid(STALE_MESSAGE)
     columns = [str(c) for c in records_to_dataframe([], schema).columns]
     for position, row in enumerate(rows, start=1):
         unknown = sorted(str(key) for key in row if key not in columns)
@@ -203,7 +226,7 @@ def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id
             if missing:
                 raise ReviewRejected(f"Riga {position}: colonne mancanti: {', '.join(missing)}")
     edited = pd.DataFrame([{c: row.get(c, "") for c in columns} for row in rows], columns=columns, dtype="object")
-    return save_review_grid(ctx, document_ids, module_id, schema_name, edited)
+    return _save_grid(ctx, schema, module_id, read, edited)
 
 
 def list_audit_events(ctx: ServiceContext, document_id: str, *, schema_name: Optional[str] = None,

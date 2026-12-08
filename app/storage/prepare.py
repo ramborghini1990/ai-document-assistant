@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import math
 import uuid
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from app.domain.models import ExtractionResult, FieldValue, Record
-from app.storage.protocols import ReviewEdit
+from app.storage.protocols import DeadlineWrite, ResultWrite, ReviewEdit
 from app.storage.validation import require_text
 
 MAX_LIST_LIMIT = 1000
@@ -205,6 +206,68 @@ def result_head(result: ExtractionResult) -> Tuple[Optional[str], Optional[str]]
     return errors, processed
 
 
+EditRow = Tuple[ReviewEdit, Optional[str], str]                       # edit, old_json, new_json
+
+
+@dataclass(frozen=True)
+class PreparedResult:
+    """One validated result, as the rows to store."""
+
+    document_id: str
+    schema: str
+    module_id: Optional[str]
+    errors: Optional[str]
+    processed: Optional[str]
+    records: List[RecordRow]
+
+
+@dataclass(frozen=True)
+class PreparedWrite:
+    result: PreparedResult
+    expected: Optional[str]                  # `snapshot` of what the caller read
+    edits: List[EditRow]
+
+
+def extraction_result(owner: str, document_id: str, result: object) -> PreparedResult:
+    require_text(owner, "document_id", document_id)
+    if not isinstance(result, ExtractionResult):
+        raise ValueError("result must be an ExtractionResult")
+    schema = require_text(owner, "schema", result.schema)
+    prepared = records(document_id, result)
+    errors, processed = result_head(result)
+    return PreparedResult(document_id, schema, result.module_id, errors, processed, prepared)
+
+
+def snapshot(result: Optional[ExtractionResult]) -> Optional[str]:
+    """Canonical text of a stored result, to compare what a caller read with what is there now; `None` = nothing."""
+    return None if result is None else json.dumps(result.to_dict(), sort_keys=True)
+
+
+def result_writes(writes: object, reviewer_id: object) -> List[PreparedWrite]:
+    if not isinstance(writes, (list, tuple)) or not writes:
+        raise ValueError("writes must be a non-empty list of ResultWrite")
+    out: List[PreparedWrite] = []
+    seen: set[Tuple[str, str]] = set()
+    for index, write in enumerate(writes):
+        if not isinstance(write, ResultWrite):
+            raise ValueError(f"writes[{index}] must be a ResultWrite")
+        prepared = extraction_result(f"writes[{index}]", write.document_id, write.result)
+        key = (prepared.document_id, prepared.schema)
+        if key in seen:
+            raise ValueError(f"writes[{index}] repeats a (document, schema) of an earlier write")
+        seen.add(key)
+        if write.expected is not None and not isinstance(write.expected, ExtractionResult):
+            raise ValueError(f"writes[{index}].expected must be an ExtractionResult or None")
+        edits = review_edits(write.edits) if write.edits else []
+        if edits:
+            require_text(f"writes[{index}]", "reviewer_id", reviewer_id)
+        for edit, _, _ in edits:
+            if edit.schema_name != prepared.schema or edit.module_id not in (None, prepared.module_id):
+                raise ValueError(f"writes[{index}] has an edit of another schema or module than its result")
+        out.append(PreparedWrite(prepared, snapshot(write.expected), edits))
+    return out
+
+
 def _opt_text(owner: str, name: str, value: object) -> Optional[str]:
     return None if value is None else require_text(owner, name, value)
 
@@ -269,6 +332,42 @@ def scope_ids(owner: str, name: str, values: object) -> List[str]:
     for item in out:
         if not isinstance(item, str) or not item.strip():
             raise ValueError(f"{owner}.{name} must contain only non-empty strings")
+    return out
+
+
+def expected_results(expected: object) -> Dict[str, Dict[str, Optional[str]]]:
+    """upload id -> schema -> `snapshot` of the result the caller read."""
+    if not isinstance(expected, Mapping):
+        raise ValueError("sync_documents.expected must be a mapping of document id to results")
+    out: Dict[str, Dict[str, Optional[str]]] = {}
+    for document_id, by_schema in expected.items():
+        require_text("sync_documents", "document_id", document_id)
+        if not isinstance(by_schema, Mapping):
+            raise ValueError("sync_documents.expected values must be mappings of schema to result")
+        texts = {}
+        for schema, result in by_schema.items():
+            require_text("sync_documents", "schema", schema)
+            if not isinstance(result, ExtractionResult):
+                raise ValueError("sync_documents.expected holds a value that is not an ExtractionResult")
+            texts[schema] = snapshot(result)
+        out[document_id] = texts
+    return out
+
+
+def deadline_writes(writes: object, scope: Mapping[str, object]) -> List[Tuple[DeadlineWrite, str]]:
+    """(write, thresholds JSON) of every deadline; each must belong to an upload of the scope."""
+    if not isinstance(writes, (list, tuple)):
+        raise ValueError("sync_documents.deadlines must be a list of DeadlineWrite")
+    out: List[Tuple[DeadlineWrite, str]] = []
+    for index, item in enumerate(writes):
+        if not isinstance(item, DeadlineWrite):
+            raise ValueError(f"sync_documents.deadlines[{index}] must be a DeadlineWrite")
+        if item.source_document_id not in scope:
+            raise ValueError(f"sync_documents.deadlines[{index}] belongs to an upload outside `expected`")
+        limits = deadline(item.deadline_id, item.module_id, item.schema_name, item.field_name, item.description,
+                          item.due_date, item.thresholds, item.source_document, item.source_page,
+                          item.source_document_id)
+        out.append((item, limits))
     return out
 
 

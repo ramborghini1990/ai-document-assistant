@@ -29,6 +29,10 @@ class EmbeddingDimensionMismatch(StorageError):
     """New vectors have another dimension than the ones stored for this embedding model. Nothing was written."""
 
 
+class ResultConflict(StorageError):
+    """The stored extraction results changed after the caller read them. Nothing was written (ADR 0011)."""
+
+
 class DocumentsNotIndexed(StorageError):
     """Live documents of the search scope hold no vectors of the configured embedding model. The search is refused: an
     answer from the other documents only would look complete."""

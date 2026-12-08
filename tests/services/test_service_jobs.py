@@ -171,11 +171,11 @@ def test_job_rows_are_written_on_the_thread_that_runs_the_job(jctx, queue, uploa
 
     spy(SqliteJobRepository, "update_progress")
     spy(SqliteJobRepository, "mark_succeeded")
-    spy(SqliteExtractionRepository, "save_result")
+    spy(SqliteExtractionRepository, "replace_results")
     ids = _docs(upload, "a.pdf", "b.pdf", "c.pdf")
     jobs.submit_pipeline_extraction(jctx, ids, {i: ROUTE for i in ids}, {})
     queue.run_next()
-    assert {name for name, _ in seen} == {"update_progress", "mark_succeeded", "save_result"}
+    assert {name for name, _ in seen} == {"update_progress", "mark_succeeded", "replace_results"}
     assert {ident for _, ident in seen} == {threading.get_ident()}
 
 

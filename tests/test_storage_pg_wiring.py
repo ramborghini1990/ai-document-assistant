@@ -16,7 +16,7 @@ from app.domain.models import ExtractionResult, FieldStatus, FieldValue
 from app.storage import pg_connection, protocols
 from app.storage.errors import DeadlineIdConflict, DocumentIdConflict, NotFound, StorageError
 from app.storage.factory import build_postgres_repositories, build_repositories, build_sqlite_repositories
-from app.storage.protocols import ReviewEdit
+from app.storage.protocols import ResultWrite, ReviewEdit
 
 ROOT = Path(__file__).resolve().parent.parent
 PG_FILES = sorted((ROOT / "app" / "storage").glob("pg_*.py"))
@@ -145,6 +145,7 @@ INVALID = [
     lambda r: r.documents.save_pages("d", [{"page_number": 1, "text": "\ud800"}]),
     lambda r: r.extractions.save_result("d", None), lambda r: r.extractions.load_result("d", ""),
     lambda r: r.reviews.record_edits("d", [], reviewer_id="rev"),
+    lambda r: r.extractions.replace_results([]),
     lambda r: r.reviews.record_edits("d", [object()], reviewer_id=""),
     lambda r: r.deadlines.upsert("i", "m", "s", "f", "d", "2027-13-01", [1]),
     lambda r: r.deadlines.deactivate_missing([], "d1"),
@@ -265,9 +266,12 @@ BOUND_CALLS = {
     "extractions.load_result": lambda r: r.extractions.load_result("d", "s", tenant_id="t"),
     "extractions.list_schemas": lambda r: r.extractions.list_schemas("d", tenant_id="t"),
     "extractions.delete_for_document": lambda r: r.extractions.delete_for_document("d", tenant_id="t"),
+    "extractions.replace_results": lambda r: r.extractions.replace_results(
+        [ResultWrite("d", ExtractionResult("s", "m"), None)], tenant_id="t"),
     "reviews.record_edits": lambda r: r.reviews.record_edits("d", [_edit()], reviewer_id="rev", tenant_id="t"),
     "reviews.list_events": lambda r: r.reviews.list_events("d", tenant_id="t"),
     "deadlines.upsert": lambda r: r.deadlines.upsert("i", "m", "s", "f", "d", "2027-01-31", [1], tenant_id="t"),
+    "deadlines.sync_documents": lambda r: r.deadlines.sync_documents([], expected={"d": {}}, tenant_id="t"),
     "deadlines.list_active": lambda r: r.deadlines.list_active(tenant_id="t"),
     "deadlines.deactivate_for_document": lambda r: r.deadlines.deactivate_for_document("d", tenant_id="t"),
     "deadlines.deactivate_missing": lambda r: r.deadlines.deactivate_missing([], ["d"], tenant_id="t"),

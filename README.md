@@ -98,7 +98,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2181/2181 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2232/2232 passing) |
 
 ---
 
@@ -346,7 +346,7 @@ The UI, the API and the worker keep a connection pool (per process, `docs/adr/00
 A bad value or an unreachable server stops the start. The pool is never used in SQLite mode or by the command line tools.
 
 ### 4. Run with Docker Compose
-Five services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, one job at a time), `postgres` (16 with
+Five services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, two jobs at a time), `postgres` (16 with
 `pgvector`: data and vectors) and `redis` (7).
 
 ```bash
@@ -386,6 +386,7 @@ Set in `.env` (compose reads it, and passes every other application setting in i
 | `BIND_ADDRESS` | `127.0.0.1` | Host address the UI and API ports are published on |
 | `UI_PORT` / `API_PORT` | `8501` / `8000` | Published host ports |
 | `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` | see above | Connection pool of each process |
+| `CELERY_WORKER_CONCURRENCY` | `2` | Jobs the `worker` runs at once (see below) |
 
 Set by `docker-compose.yml` for the containers (a value in `.env` does not override these):
 
@@ -397,6 +398,12 @@ Set by `docker-compose.yml` for the containers (a value in `.env` does not overr
 | `JOB_STAGING_DIR` | `/data/job_staging` (uploads waiting for the worker) |
 | `JOB_BACKEND` | `celery` |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` |
+
+**Worker concurrency** (`docs/adr/0011-concurrency-and-multi-worker.md`). `CELERY_WORKER_CONCURRENCY` is `2` by default
+with `DATABASE_URL` and `1` without it; above `1` without PostgreSQL the worker refuses to start. Before raising it,
+check two limits: each job may make up to 3 model calls at once, so the Gemini quota is reached sooner (and a document
+that waits longer than `JOB_STALE_SECONDS` is reported as lost); and each job process has its own connection pool of up
+to `DB_POOL_MAX_SIZE` connections. Restart the `worker` after a change.
 
 **Two database roles** (`docs/adr/0010-row-level-security.md`). `POSTGRES_USER` administers the server and bypasses
 row-level security; `ui`, `api` and `worker` connect as `POSTGRES_APP_USER`, which cannot. The script

@@ -113,7 +113,7 @@ def test_save_review_rows_equals_save_review_grid_events(ctx, two):
 @pytest.mark.offline
 def test_save_review_rows_unchanged_writes_nothing(ctx, two, monkeypatch):
     _, _, ids = two
-    monkeypatch.setattr(ctx.repos.extractions, "save_result", lambda *a, **k: pytest.fail("rewritten"))
+    monkeypatch.setattr(ctx.repos.extractions, "replace_results", lambda *a, **k: pytest.fail("rewritten"))
     out = save_review_rows(ctx, ids, MODULE, SCHEMA, review_rows(ctx, ids, MODULE, SCHEMA))
     assert (out.changed, out.events) == (False, 0)
 

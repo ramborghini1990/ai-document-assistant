@@ -31,6 +31,10 @@ Loaded when Claude reads or edits files in this folder.
   through `app.services.bootstrap`, never by a repository, a CLI or import-time code; a pool that cannot serve raises and
   never falls back to a direct connection. A repository method uses one `connect()` at a time (a live test runs every
   method on a pool of one). `raw_connection()` stays direct.
+- Concurrency (ADR 0011): a method that checks a row and then writes locks it first, `require_live` (`FOR UPDATE`) in
+  PostgreSQL, `write_connection()` (`BEGIN IMMEDIATE`) in SQLite; several documents are locked in id order. A write built
+  on an earlier read takes that read as `expected` and raises `ResultConflict`. Lock order: documents, then their
+  deadlines or chunks. Real-thread tests: `tests/storage_contract/test_live_concurrency.py`.
 - SQL: scoped connections only: `connection.py` (SQLite; `get_db_path()` per call, foreign keys on) or
   `pg_connection.py` (`DATABASE_URL` per call), both commit / rollback / close (or return to the pool); `?` / `%s`
   parameters for every value, UUID ids, ISO dates, UTC ISO timestamps with an offset from an injectable `Clock`. Validate all input before opening the transaction.

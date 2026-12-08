@@ -73,9 +73,21 @@ def test_deadline_id_conflict_is_409(extracted, client, base_ctx, monkeypatch):
     def conflict(*a, **k):
         raise DeadlineIdConflict("owned by another tenant")
 
-    monkeypatch.setattr(base_ctx.repos.deadlines, "upsert", conflict)
+    monkeypatch.setattr(base_ctx.repos.deadlines, "sync_documents", conflict)
     res = _sync(client, extracted[0])
     assert res.status_code == 409 and res.json()["error"]["code"] == "deadline_id_conflict"
+
+
+@pytest.mark.offline
+def test_records_that_keep_changing_make_the_sync_409(extracted, client, base_ctx, monkeypatch):
+    from app.storage.errors import ResultConflict
+
+    def outdated(*a, **k):
+        raise ResultConflict("changed")
+
+    monkeypatch.setattr(base_ctx.repos.deadlines, "sync_documents", outdated)
+    res = _sync(client, extracted[0])
+    assert res.status_code == 409 and res.json()["error"]["code"] == "stale_grid"
 
 
 @pytest.mark.offline

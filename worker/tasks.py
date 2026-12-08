@@ -1,8 +1,8 @@
 """The Celery task: one call to `app.services.jobs.run_job`. No retry, no logic.
 
-The task builds the process-wide `ServiceContext` lazily on first use (schema ensured and connection pool opened once, in
-the process that runs the jobs; closed on the worker's shutdown signals) and runs the job the message
-names in the tenant the message names. `run_job` records a failing job in its row and does not raise; a message for an
+Before the pool starts, the main process checks the concurrency and sets the schema up (`prepare_worker`, ADR 0011). The
+task builds the process-wide `ServiceContext` lazily on first use (connection pool opened in the process that runs the
+jobs; closed on the worker's shutdown signals) and runs the job the message names in the tenant the message names. `run_job` records a failing job in its row and does not raise; a message for an
 unknown job (or one of another tenant) is logged and dropped, because retrying it cannot help.
 """
 from __future__ import annotations
@@ -10,15 +10,16 @@ from __future__ import annotations
 import dataclasses
 import logging
 import threading
-from typing import Callable, List
+from typing import Any, Callable, List
 
-from celery.signals import worker_process_shutdown, worker_shutdown
+from celery.signals import worker_init, worker_process_shutdown, worker_shutdown
 
 from app.logging_config import configure_logging
 from app.services import jobs
 from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool, shutdown_context
 from app.services.context import ServiceContext
 from app.services.errors import NotFound
+from app.services.worker_settings import check_worker_concurrency
 from worker.celery_app import TASK_NAME, app
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,21 @@ logger = logging.getLogger(__name__)
 _factory: Callable[[], ServiceContext] = build_default_context
 _cache: List[ServiceContext] = []
 _lock = threading.Lock()
+
+
+def prepare_worker(sender: Any, **_: object) -> None:
+    """`worker_init`: in the main process, before any pool child exists. Refuses a concurrency the backend cannot take
+    (`-c` and `--autoscale` override the setting) and sets the schema up once: forked children inherit that and run no
+    DDL beside each other's writes. No connection stays open across the fork."""
+    try:
+        check_worker_concurrency(sender.concurrency, autoscale=sender.options.get("autoscale"))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None            # Celery only logs an `Exception` raised by a signal handler
+    configure_logging()
+    ensure_schema()
+
+
+worker_init.connect(prepare_worker, weak=False)
 
 
 def _prepare() -> None:

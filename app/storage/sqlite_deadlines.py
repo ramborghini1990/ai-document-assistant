@@ -1,14 +1,58 @@
 """SQLite `DeadlineRepository`: tenant-scoped deadlines, same semantics as `app.alerts.store`."""
 from __future__ import annotations
 
-from typing import Any, Iterable, List, Optional, Sequence, Tuple
+import sqlite3
+from typing import Any, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from app.domain.models import ExtractionResult
 from app.storage import prepare, rows
-from app.storage.connection import connection
-from app.storage.errors import DeadlineIdConflict
-from app.storage.protocols import StoredDeadline
+from app.storage.connection import connection, write_connection
+from app.storage.errors import DeadlineIdConflict, ResultConflict
+from app.storage.protocols import DeadlineWrite, StoredDeadline
+from app.storage.sqlite_documents import require_live
+from app.storage.sqlite_extractions import read_results
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
+
+Values = Tuple[str, str, str, str, str, str, str, Optional[str], Optional[int], Optional[str]]
+
+
+def _values(item: DeadlineWrite, limits: str) -> Values:
+    return (item.deadline_id, item.module_id, item.schema_name, item.field_name, item.description, item.due_date,
+            limits, item.source_document, item.source_page, item.source_document_id)
+
+
+def _upsert(conn: sqlite3.Connection, tenant: str, values: Values) -> None:
+    conn.execute(
+        """
+        INSERT INTO deadlines (
+            id, module_id, schema_name, field_name, description, due_date, thresholds, source_document,
+            source_page, source_document_id, tenant_id, active
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT(id) DO UPDATE SET
+            due_date = excluded.due_date,
+            description = excluded.description,
+            thresholds = excluded.thresholds,
+            active = 1
+        WHERE deadlines.tenant_id = excluded.tenant_id
+        """,
+        (*values, tenant),
+    )
+    owner_row = conn.execute("SELECT tenant_id FROM deadlines WHERE id = ?", (values[0],)).fetchone()
+    if owner_row is None or owner_row["tenant_id"] != tenant:
+        # the UPDATE was skipped by the tenant guard: the row belongs to someone else (or to nobody yet)
+        raise DeadlineIdConflict(f"deadline id {values[0]!r} is owned by another tenant")
+
+
+def _deactivate_missing(conn: sqlite3.Connection, tenant: str, scope: Sequence[str], keep: Sequence[str]) -> int:
+    sql = (f"UPDATE deadlines SET active = 0 WHERE active = 1 AND tenant_id = ? "
+           f"AND source_document_id IN ({','.join('?' * len(scope))})")
+    params: List[Any] = [tenant, *scope]
+    if keep:
+        sql += f" AND id NOT IN ({','.join('?' * len(keep))})"
+        params.extend(keep)
+    return int(conn.execute(sql, params).rowcount)
 
 
 class SqliteDeadlineRepository:
@@ -20,27 +64,27 @@ class SqliteDeadlineRepository:
         limits = prepare.deadline(deadline_id, module_id, schema_name, field_name, description, due_date, thresholds,
                                   source_document, source_page, source_document_id)
         with connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO deadlines (
-                    id, module_id, schema_name, field_name, description, due_date, thresholds, source_document,
-                    source_page, source_document_id, tenant_id, active
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                ON CONFLICT(id) DO UPDATE SET
-                    due_date = excluded.due_date,
-                    description = excluded.description,
-                    thresholds = excluded.thresholds,
-                    active = 1
-                WHERE deadlines.tenant_id = excluded.tenant_id
-                """,
-                (deadline_id, module_id, schema_name, field_name, description, due_date, limits,
-                 source_document, source_page, source_document_id, tenant),
-            )
-            owner_row = conn.execute("SELECT tenant_id FROM deadlines WHERE id = ?", (deadline_id,)).fetchone()
-            if owner_row is None or owner_row["tenant_id"] != tenant:
-                # the UPDATE was skipped by the tenant guard: the row belongs to someone else (or to nobody yet)
-                raise DeadlineIdConflict(f"deadline id {deadline_id!r} is owned by another tenant")
+            _upsert(conn, tenant, (deadline_id, module_id, schema_name, field_name, description, due_date, limits,
+                                   source_document, source_page, source_document_id))
+
+    def sync_documents(self, deadlines: Sequence[DeadlineWrite], *,
+                       expected: Mapping[str, Mapping[str, ExtractionResult]],
+                       tenant_id: Optional[str] = None) -> int:
+        tenant = resolve_tenant(tenant_id)
+        seen = prepare.expected_results(expected)
+        prepared = prepare.deadline_writes(deadlines, seen)
+        if not seen:
+            return 0
+        scope = sorted(seen)
+        with write_connection() as conn:
+            for document_id in scope:
+                require_live(conn, document_id, tenant)
+                now = read_results(conn, document_id, tenant)
+                if {name: prepare.snapshot(result) for name, result in now.items()} != seen[document_id]:
+                    raise ResultConflict(f"the results of document {document_id!r} changed since they were read")
+            for item, limits in prepared:
+                _upsert(conn, tenant, _values(item, limits))
+            return _deactivate_missing(conn, tenant, scope, [item.deadline_id for item, _ in prepared])
 
     def list_active(self, *, tenant_id: Optional[str] = None) -> List[StoredDeadline]:
         tenant = resolve_tenant(tenant_id)
@@ -66,14 +110,8 @@ class SqliteDeadlineRepository:
         keep: Tuple[str, ...] = tuple(keep_ids)
         if not scope:
             return 0
-        sql = (f"UPDATE deadlines SET active = 0 WHERE active = 1 AND tenant_id = ? "
-               f"AND source_document_id IN ({','.join('?' * len(scope))})")
-        params: List[Any] = [tenant, *scope]
-        if keep:
-            sql += f" AND id NOT IN ({','.join('?' * len(keep))})"
-            params.extend(keep)
         with connection() as conn:
-            return int(conn.execute(sql, params).rowcount)
+            return _deactivate_missing(conn, tenant, scope, keep)
 
     def deactivate_all(self, *, tenant_id: Optional[str] = None) -> int:
         tenant = resolve_tenant(tenant_id)

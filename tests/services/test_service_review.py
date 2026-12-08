@@ -1,4 +1,4 @@
-"""Review service: the grid round-trip is persisted per document, audited (audit first) and idempotent."""
+"""Review service: the grid round-trip is persisted per document, audited (in the same write) and idempotent."""
 import dataclasses
 
 import pandas as pd
@@ -41,7 +41,7 @@ def _new_row(df, **cells):
 @pytest.mark.offline
 def test_unchanged_grid_writes_no_events_and_no_result(ctx, two, monkeypatch):
     a, b, ids = two
-    monkeypatch.setattr(ctx.repos.extractions, "save_result", lambda *a_, **k: pytest.fail("result rewritten"))
+    monkeypatch.setattr(ctx.repos.extractions, "replace_results", lambda *a_, **k: pytest.fail("result rewritten"))
     out = _save(ctx, ids, _grid(ctx, ids))
     assert (out.changed, out.saved_documents, out.events) == (False, 0, 0)
     assert _events(ctx, a) == [] and _events(ctx, b) == []
@@ -78,7 +78,7 @@ def test_saving_the_same_edit_again_is_idempotent_and_keeps_edited(ctx, two):
 
 
 @pytest.mark.offline
-def test_audit_is_written_before_the_result(ctx, two, monkeypatch):
+def test_audit_and_result_are_written_together_or_not_at_all(ctx, two, monkeypatch):
     a, b, ids = two
     df = _grid(ctx, ids)
     df.loc[0, "corso_descrizione"] = "Antincendio"
@@ -86,10 +86,10 @@ def test_audit_is_written_before_the_result(ctx, two, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(ctx.repos.extractions, "save_result", boom)
+    monkeypatch.setattr("app.storage.sqlite_extractions._write_result", boom)  # after the events were inserted
     with pytest.raises(RuntimeError):
         _save(ctx, ids, df)
-    assert len(_events(ctx, a)) == 1                                      # over-reported, never lost
+    assert _events(ctx, a) == []                                          # rolled back with the result (ADR 0011)
     rec = next(r for r in load_records(ctx, ids, MODULE, SCHEMA) if r["source_document"] == "a.pdf")
     assert rec["fields"]["corso_descrizione"]["status"] == "EXTRACTED"
 

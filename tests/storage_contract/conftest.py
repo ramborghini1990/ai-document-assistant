@@ -19,9 +19,10 @@ TEST_URL = os.getenv("TEST_DATABASE_URL")
 BACKENDS = ["sqlite"] + ([pytest.param(name, marks=pytest.mark.postgres) for name in ("postgres", "postgres-pooled")]
                          if TEST_URL else [])
 
-# the live migration, vector, pool and row-security tests need a server for every case: without one they are not collected either
+# the live migration, vector, pool, row-security and concurrency tests need a server for every case: without one they are
+# not collected either
 collect_ignore = [] if TEST_URL else ["test_live_migration.py", "test_live_pgvector.py", "test_live_pool.py",
-                                      "test_live_rls.py"]
+                                      "test_live_rls.py", "test_live_concurrency.py"]
 
 _SQLITE_ATTACKS = ("UPDATE review_events SET reviewer_id = 'x'", "DELETE FROM review_events")
 
