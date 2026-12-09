@@ -16,9 +16,17 @@ from app.storage import prepare, rows
 from app.storage.errors import EmbeddingDimensionMismatch
 from app.storage.pg_connection import Connect, connection, tenant_session
 from app.storage.pg_documents import require_live
-from app.storage.protocols import ChunkMatch
+from app.storage.protocols import ChunkMatch, ChunkText
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
+
+
+# One scan statement in three literal parts, so the one with a cursor differs only by its `_SCAN_AFTER` line.
+_SCAN = ("SELECT c.document_id, d.filename, c.page_number, c.chunk_index, c.text_utf8 FROM document_chunks c "
+         "JOIN documents d ON d.tenant_id = c.tenant_id AND d.id = c.document_id "
+         "WHERE c.tenant_id = %s AND c.embedding_model = %s AND c.document_id = ANY(%s) AND d.removed_at IS NULL ")
+_SCAN_AFTER = "AND (c.document_id, c.chunk_index) > (%s, %s) "
+_SCAN_ORDER = "ORDER BY c.document_id, c.chunk_index LIMIT %s"
 
 
 class PostgresChunkStore:
@@ -108,4 +116,48 @@ class PostgresChunkStore:
                 "WHERE c.tenant_id = %s AND c.embedding_model = %s AND c.document_id = ANY(%s) AND d.removed_at IS NULL "
                 "ORDER BY distance, c.document_id, c.chunk_index LIMIT %s",
                 (literal, tenant, model, scope, limit)).fetchall()
+        return [rows.to_chunk_match(r, bytes(r["text_utf8"]).decode("utf-8")) for r in found]
+
+    # ------------------------------------------------------------------------- hybrid retrieval (ADR 0017)
+    def scan_text(self, document_ids: Sequence[str], *, model: str, limit: int,
+                  after: Optional[Tuple[str, int]] = None, tenant_id: Optional[str] = None) -> List[ChunkText]:
+        """One page of the text of the chunks of these live documents, in `(document_id, chunk_index)` order: the `limit`
+        chunks after the key `after` (the first page when it is `None`). The caller scores the text, so nothing is
+        computed here and the vector is never read. Pass the last key of a page as `after` to get the next one; an empty
+        page is the end. An empty id list returns nothing and opens no connection."""
+        tenant = resolve_tenant(tenant_id)
+        require_text("scan_text", "model", model)
+        scope = prepare.scope_ids("scan_text", "document_ids", document_ids)
+        size = prepare.list_limit(limit)
+        cursor = None if after is None else prepare.chunk_key("scan_text.after", after)
+        if not scope:
+            return []
+        with tenant_session(self._connect, tenant) as db:
+            if cursor is None:
+                found = db.execute(_SCAN + _SCAN_ORDER, (tenant, model, scope, size)).fetchall()
+            else:
+                found = db.execute(_SCAN + _SCAN_AFTER + _SCAN_ORDER,
+                                   (tenant, model, scope, cursor[0], cursor[1], size)).fetchall()
+        return [rows.to_chunk_text(r, bytes(r["text_utf8"]).decode("utf-8")) for r in found]
+
+    def fetch_matches(self, embedding: Sequence[float], keys: Sequence[Tuple[str, int]], *, model: str,
+                      tenant_id: Optional[str] = None) -> List[ChunkMatch]:
+        """The chunks with exactly these `(document_id, chunk_index)` keys, each with its real cosine distance to
+        `embedding`, nearest first. A key that is unknown, of a removed document or of another tenant is simply absent.
+        An empty key list returns nothing and opens no connection."""
+        tenant = resolve_tenant(tenant_id)
+        require_text("fetch_matches", "model", model)
+        wanted = prepare.chunk_keys("fetch_matches.keys", keys)
+        _, literal = prepare.vector("fetch_matches.embedding", embedding)
+        if not wanted:
+            return []
+        with tenant_session(self._connect, tenant) as db:
+            found = db.execute(
+                "SELECT c.document_id, d.filename, c.page_number, c.chunk_index, c.text_utf8, "
+                "c.embedding <=> %s::vector AS distance FROM document_chunks c "
+                "JOIN documents d ON d.tenant_id = c.tenant_id AND d.id = c.document_id "
+                "WHERE c.tenant_id = %s AND c.embedding_model = %s AND d.removed_at IS NULL "
+                "AND (c.document_id, c.chunk_index) IN (SELECT * FROM unnest(%s::text[], %s::integer[])) "
+                "ORDER BY distance, c.document_id, c.chunk_index",
+                (literal, tenant, model, [k[0] for k in wanted], [k[1] for k in wanted])).fetchall()
         return [rows.to_chunk_match(r, bytes(r["text_utf8"]).decode("utf-8")) for r in found]

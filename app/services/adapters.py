@@ -7,8 +7,10 @@ When `app/ai/providers/` exists (Phase 3) the model adapters here are replaced; 
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from app.config import get_rag_retrieval_settings
+from app.rag.hybrid import SCAN_PAGE_SIZE, LexicalHit, LexicalScorer, candidate_pool, fuse
 from app.services.ports import Embedder
 from app.storage.errors import DocumentsNotIndexed
 from app.storage.pg_vectors import PostgresChunkStore
@@ -109,16 +111,46 @@ class PgVectorIndex:
     def retrieve(self, query: str, document_ids: Sequence[str], top_k: int, *,
                  tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Raises `DocumentsNotIndexed` when a live document of the scope has no vectors of this model, before the model
-        call that embeds the query."""
+        call that embeds the query.
+
+        `RAG_RETRIEVAL_MODE=hybrid` (the default, ADR 0017) fuses the vector search with a lexical BM25 search over the
+        text of the same documents (Reciprocal Rank Fusion), so a chunk holding the exact code, article or protocol number
+        of the question is not missed; `dense` is the vector search alone. The query is embedded once either way, and a
+        failure of any leg raises."""
         if not query or not query.strip():
             raise ValueError("Retrieval query cannot be empty.")
         ids = list(document_ids)
         if not ids:
             return []
+        settings = get_rag_retrieval_settings()
         missing = self._store.unindexed(ids, model=self._model, tenant_id=tenant_id)
         if missing:
             raise DocumentsNotIndexed("Documenti non ancora indicizzati per la ricerca semantica (ID: "
                                       f"{', '.join(missing)}). Rimuovili e caricali di nuovo.")
         vector = self._embedder.embed([query])[0]
-        found = self._store.search(vector, ids, top_k, model=self._model, tenant_id=tenant_id)
-        return [_as_chunk(match) for match in found]
+        if not settings.hybrid:
+            found = self._store.search(vector, ids, top_k, model=self._model, tenant_id=tenant_id)
+            return [_as_chunk(match) for match in found]
+        pool = candidate_pool(top_k, settings.pool)
+        dense = self._store.search(vector, ids, pool, model=self._model, tenant_id=tenant_id)
+        hits = self._lexical(query, ids, pool, tenant_id)
+        dense_keys = [(m.document_id, m.chunk_index) for m in dense]
+        chosen = fuse(dense_keys, hits, top_k, k=settings.rrf_k)
+        known = {(m.document_id, m.chunk_index): m for m in dense}
+        only_lexical = [key for key in chosen if key not in known]
+        if only_lexical:       # found by the text alone: fetched with their real distance, never given an invented one
+            known.update({(m.document_id, m.chunk_index): m for m in self._store.fetch_matches(
+                vector, only_lexical, model=self._model, tenant_id=tenant_id)})
+        return [_as_chunk(known[key]) for key in chosen if key in known]
+
+    def _lexical(self, query: str, ids: List[str], pool: int, tenant_id: Optional[str]) -> List[LexicalHit]:
+        """Stream the text of every chunk of these documents through BM25, one keyset page at a time."""
+        scorer = LexicalScorer(query)
+        after: Optional[Tuple[str, int]] = None
+        while True:
+            page = self._store.scan_text(ids, model=self._model, limit=SCAN_PAGE_SIZE, after=after, tenant_id=tenant_id)
+            for chunk in page:
+                scorer.add((chunk.document_id, chunk.chunk_index), chunk.text)
+            if len(page) < SCAN_PAGE_SIZE:
+                return scorer.finish(pool)
+            after = (page[-1].document_id, page[-1].chunk_index)

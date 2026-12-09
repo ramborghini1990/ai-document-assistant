@@ -15,6 +15,11 @@ functions, and nothing above this layer touches a repository, the vector index o
 - Tenancy: every repository and vector-index call passes `tenant_id=ctx.tenant_id`. The index is Chroma without
   `DATABASE_URL` and `pgvector` with it (`bootstrap.build_vector_index`, ADR 0008); only the latter isolates tenants.
   It refuses a search that includes a live document without vectors: never answer from the rest.
+- Retrieval (ADR 0017): `index.retrieve` is hybrid by default (`RAG_RETRIEVAL_MODE`, `RAG_RRF_K`, `RAG_HYBRID_POOL`): the
+  dense search fused with BM25 over the text of the same documents, so an exact code, article or protocol number is not
+  missed. The port, the result keys and `distance` are unchanged; `dense` is the old behaviour. A failing lexical leg raises,
+  it never falls back to dense. The scoring lives in `app/rag/hybrid.py` (pure) and is orchestrated only in `adapters.py`; a
+  service never scores or ranks chunks itself.
 - Store and return: a service never changes a field status, and a derivation never overwrites EXTRACTED / EDITED.
   A record without `source_document_id` is rejected, never stamped by guess.
 - Other processes write the same documents (ADR 0011). A write that depends on what was read is one compare-and-set:

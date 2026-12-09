@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import chat, identity, ingestion
+from app.services import adapters, chat, identity, ingestion
 from app.services.adapters import PgVectorIndex
 from app.services.context import ServiceContext
 from app.services.errors import NoDocuments
@@ -226,3 +226,84 @@ def test_upload_question_and_removal_through_the_services(server):
     assert _rows(server) == []
     with pytest.raises(NoDocuments):
         chat.answer_question(context, conversation, "chi?", [document])
+
+
+# ----------------------------------------------------------------------------- hybrid retrieval (ADR 0017)
+class _QueryEmbedder:
+    """Every question points along the first axis."""
+
+    def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+
+def _registry(server, tenant, texts, vectors, model=MODEL):
+    document = _document(server, tenant, "registro.pdf")
+    server.store.save([_chunk(document, text, page=n) for n, text in enumerate(texts, 1)], vectors, model=model,
+                      tenant_id=tenant)
+    return document
+
+
+EXACT = "elenco 16.01.04* batterie al piombo"
+NEAR = [[1.0, 0.1 * n] for n in range(1, 6)]
+
+
+def test_scan_text_pages_by_key_in_order_and_reads_one_model_of_the_callers_live_documents(server):
+    document = _registry(server, "a", [f"voce {n}" for n in range(5)], NEAR)
+    _registry(server, "a", ["altro modello"], [[1.0, 0.0, 0.0]], model="modello-vecchio")
+    first = server.store.scan_text([document], model=MODEL, limit=2, tenant_id="a")
+    second = server.store.scan_text([document], model=MODEL, limit=2, after=(first[-1].document_id, first[-1].chunk_index),
+                                    tenant_id="a")
+    rest = server.store.scan_text([document], model=MODEL, limit=2, after=(second[-1].document_id,
+                                                                           second[-1].chunk_index), tenant_id="a")
+    assert [(c.chunk_index, c.text, c.page_number) for c in first + second + rest] == \
+        [(n, f"voce {n}", n + 1) for n in range(5)]
+    assert (len(first), len(second), len(rest)) == (2, 2, 1)
+    assert first[0].filename == "registro.pdf"
+
+
+def test_scan_text_and_fetch_matches_never_cross_tenants(server):
+    mine, theirs = _registry(server, "a", ["mio"], [[1.0, 0.0]]), _registry(server, "b", ["suo"], [[1.0, 0.0]])
+    assert [c.text for c in server.store.scan_text([mine, theirs], model=MODEL, limit=10, tenant_id="a")] == ["mio"]
+    assert server.store.scan_text([theirs], model=MODEL, limit=10, tenant_id="a") == []
+    assert [m.text for m in server.store.fetch_matches([1.0, 0.0], [(mine, 0), (theirs, 0)], model=MODEL,
+                                                       tenant_id="a")] == ["mio"]
+
+
+def test_fetch_matches_reports_the_same_distance_as_the_search(server):
+    document = _registry(server, "a", ["uno", "due"], [[1.0, 0.0], [1.0, 1.0]])
+    searched = {m.chunk_index: m.distance for m in server.store.search([1.0, 0.0], [document], 5, model=MODEL,
+                                                                       tenant_id="a")}
+    fetched = server.store.fetch_matches([1.0, 0.0], [(document, 1), (document, 0), (document, 9)], model=MODEL,
+                                         tenant_id="a")
+    assert {m.chunk_index: m.distance for m in fetched} == pytest.approx(searched)         # chunk 9 does not exist: absent
+    assert [m.chunk_index for m in fetched] == [0, 1]                                      # nearest first
+
+
+def test_hybrid_finds_the_exact_code_the_vector_search_misses(server):
+    document = _registry(server, "a", [f"paragrafo generico {n}" for n in range(5)] + [EXACT], NEAR + [[0.0, 1.0]])
+    index = PgVectorIndex(server.store, _QueryEmbedder(), MODEL)
+    dense = server.store.search([1.0, 0.0], [document], 2, model=MODEL, tenant_id="a")
+    assert EXACT not in [m.text for m in dense]                                  # the vector search alone misses it
+    assert [c["text"] for c in index.retrieve("codice 16.01.04*", [document], 1, tenant_id="a")] == [EXACT]
+
+
+def test_hybrid_never_returns_another_tenants_chunk_even_when_given_its_id(server):
+    mine = _registry(server, "a", ["paragrafo generico", "nessun codice"], [[1.0, 0.0], [0.5, 0.5]])
+    theirs = _registry(server, "b", [EXACT], [[0.0, 1.0]])
+    found = PgVectorIndex(server.store, _QueryEmbedder(), MODEL).retrieve("codice 16.01.04*", [mine, theirs], 5,
+                                                                          tenant_id="a")
+    assert found and {c["document_id"] for c in found} == {mine}
+
+
+def test_hybrid_never_returns_a_removed_document(server):
+    document = _registry(server, "a", ["paragrafo generico", EXACT], [[1.0, 0.0], [0.0, 1.0]])
+    index = PgVectorIndex(server.store, _QueryEmbedder(), MODEL)
+    server.repos.documents.mark_removed(document, tenant_id="a")
+    assert index.retrieve("codice 16.01.04*", [document], 5, tenant_id="a") == []
+
+
+def test_hybrid_reads_every_page_of_a_real_scope(server, monkeypatch):
+    monkeypatch.setattr(adapters, "SCAN_PAGE_SIZE", 2)
+    document = _registry(server, "a", [f"paragrafo generico {n}" for n in range(4)] + [EXACT], NEAR[:4] + [[0.0, 1.0]])
+    found = PgVectorIndex(server.store, _QueryEmbedder(), MODEL).retrieve("codice 16.01.04*", [document], 1, tenant_id="a")
+    assert [c["text"] for c in found] == [EXACT]

@@ -30,6 +30,18 @@ class ChunkMatch:
     distance: float
 
 
+@dataclass(frozen=True)
+class ChunkText:
+    """One chunk as the lexical side of a hybrid search reads it (ADR 0017): its text and where it sits, without a vector
+    and without a distance."""
+
+    document_id: str
+    filename: str
+    page_number: int
+    chunk_index: int
+    text: str
+
+
 # ----------------------------------------------------------------------------- users
 class UserDirectory(Protocol):
     """The ids that may own documents. Not a sixth data repository: it holds opaque ids only, until SSO / RBAC.

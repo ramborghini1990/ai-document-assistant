@@ -29,6 +29,11 @@ Loaded when Claude reads or edits files in this folder.
   It never calls a model; vectors arrive ready made. Same rules as a repository: `tenant_id` on every method, validation
   first, `embedding_model` separates collections. `document_chunks` is deliberately absent from `schema.py` and from the
   migration. Its tests: `tests/test_storage_pg_vectors.py`, `tests/storage_contract/test_*vector*.py`.
+  Hybrid retrieval (ADR 0017): `scan_text` (a keyset page of `ChunkText`, ordered by `(document_id, chunk_index)`, never
+  the vector) and `fetch_matches` (given keys, with their real cosine distance) feed the lexical side. They return text
+  and never score it: BM25 and fusion are `app/rag/hybrid.py`, which this layer may not import. Both are in the
+  tenant-binding table and the `CALLS` table of `tests/test_storage_pg_vectors.py`; the live ones in `tests/storage_contract/test_live_pgvector.py`
+  and `test_live_rls.py`. No schema change: a stored token column or `tsvector` waits for a measured latency.
 - Pool (ADR 0006): only `pg_connection.py` imports `psycopg_pool`. `open_pool()` is called by long-running processes
   through `app.services.bootstrap`, never by a repository, a CLI or import-time code; a pool that cannot serve raises and
   never falls back to a direct connection. A repository method uses one `connect()` at a time (a live test runs every

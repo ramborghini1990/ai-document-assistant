@@ -6,11 +6,13 @@ import pytest
 
 from app.rag import retriever, vectorstore
 from app.rag.chunker import split_text_into_chunks
+from app.services import adapters
 from app.services.adapters import ChromaVectorIndex, PgVectorIndex
 from app.storage.pg_vectors import PostgresChunkStore
 
+EXACT = "elenco 16.01.04* batterie al piombo"
 VECTORS = {"domanda": [1.0, 0.0, 0.0], "vicino": [2.0, 0.0, 0.0], "medio": [1.0, 1.0, 0.0],
-           "lontano": [0.0, 0.0, 1.0]}
+           "lontano": [0.0, 0.0, 1.0], "codice 16.01.04*": [1.0, 0.0, 0.0], EXACT: [0.0, 0.0, 1.0]}
 
 
 class LookupEmbedder:
@@ -102,3 +104,52 @@ def test_both_backends_return_the_position_of_each_chunk_in_its_upload(index, ad
     found = index.retrieve("domanda", [document], 3, tenant_id="a")
     assert {c["text"]: c["chunk_index"] for c in found} == {"lontano": 0, "medio": 1, "vicino": 2}
     assert all(c["metadata"]["chunk_index"] == c["chunk_index"] for c in found)
+
+
+# ----------------------------------------------------------------------------- hybrid retrieval (ADR 0017)
+@pytest.fixture(autouse=True)
+def _default_mode(monkeypatch):
+    for name in ("RAG_RETRIEVAL_MODE", "RAG_RRF_K", "RAG_HYBRID_POOL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.offline
+def test_hybrid_finds_an_exact_code_the_vector_search_ranks_last_on_both_backends(index, add):
+    document = add("vicino", "medio", "lontano", EXACT)
+    assert [c["text"] for c in index.retrieve("codice 16.01.04*", [document], 1, tenant_id="a")] == [EXACT]
+    exact = next(c for c in index.retrieve("codice 16.01.04*", [document], 4, tenant_id="a") if c["text"] == EXACT)
+    assert exact["distance"] == pytest.approx(1.0, abs=1e-5) and exact["chunk_index"] == 3       # a real distance, not a guess
+
+
+@pytest.mark.offline
+def test_dense_mode_still_returns_the_vector_order_on_both_backends(index, add, monkeypatch):
+    document = add("vicino", "medio", "lontano", EXACT)
+    monkeypatch.setenv("RAG_RETRIEVAL_MODE", "dense")
+    assert [c["text"] for c in index.retrieve("codice 16.01.04*", [document], 2, tenant_id="a")] == ["vicino", "medio"]
+
+
+@pytest.mark.offline
+def test_hybrid_never_returns_a_document_outside_the_scope_or_chunks_that_were_removed(index, add):
+    kept, removed, outside = add("vicino", EXACT), add("medio", EXACT), add(EXACT)
+    index.remove_document(removed, tenant_id="a")
+    found = index.retrieve("codice 16.01.04*", [kept], 5, tenant_id="a")
+    assert {c["document_id"] for c in found} == {kept}                          # neither `removed` nor `outside` is in scope
+    assert index.retrieve("codice 16.01.04*", [], 5, tenant_id="a") == []
+    # (a live document whose chunks were removed is refused on PostgreSQL, ADR 0008: see test_live_pgvector.py)
+
+
+@pytest.mark.offline
+def test_hybrid_reads_every_page_of_the_scope_on_both_backends(index, add, monkeypatch):
+    monkeypatch.setattr(adapters, "SCAN_PAGE_SIZE", 2)
+    monkeypatch.setattr(retriever, "SCAN_PAGE_SIZE", 2)
+    document = add("vicino", "medio", "lontano", "vicino", EXACT)                # five chunks, three pages of two
+    assert [c["text"] for c in index.retrieve("codice 16.01.04*", [document], 1, tenant_id="a")] == [EXACT]
+
+
+@pytest.mark.offline
+def test_both_backends_return_the_same_hybrid_result(index, add):
+    document = add("vicino", "medio", "lontano", EXACT)
+    found = index.retrieve("codice 16.01.04*", [document], 2, tenant_id="a")
+    assert sorted(c["text"] for c in found) == sorted(["vicino", EXACT])         # one slot reserved for the exact code
+    assert all(set(c) == {"text", "metadata", "page_number", "document_name", "document_id", "chunk_index", "distance"}
+               for c in found)

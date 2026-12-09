@@ -1,5 +1,6 @@
 """The PostgreSQL chunk store (ADR 0008), offline: validation before any transaction, statement shape and tenant
 filters. Real search behaviour is proved by `tests/storage_contract/` with `TEST_DATABASE_URL`."""
+import re
 from contextlib import contextmanager
 
 import pytest
@@ -97,6 +98,8 @@ CALLS = {
     "count": lambda s, **kw: s.count("d1", **kw),
     "unindexed": lambda s, **kw: s.unindexed(["d1"], **kw),
     "search": lambda s, **kw: s.search([1.0, 0.0], ["d1"], 4, **kw),
+    "scan_text": lambda s, **kw: s.scan_text(["d1"], limit=50, **kw),
+    "fetch_matches": lambda s, **kw: s.fetch_matches([1.0, 0.0], [("d1", 0)], **kw),
 }
 
 
@@ -119,7 +122,20 @@ def test_a_blank_model_is_refused(method):
     lambda s: s.search([1.0], ["d1", ""], 4, model=MODEL), lambda s: s.search([1.0], "d1", 4, model=MODEL),
     lambda s: s.search([1.0], ["d1"], 0, model=MODEL), lambda s: s.search([0.0], ["d1"], 4, model=MODEL),
     lambda s: s.remove_document(" "), lambda s: s.count("", model=MODEL),
-    lambda s: s.unindexed([None], model=MODEL)])
+    lambda s: s.unindexed([None], model=MODEL),
+    # hybrid retrieval (ADR 0017): the scan and the fetch validate everything before a transaction
+    lambda s: s.scan_text(["d1", ""], limit=5, model=MODEL), lambda s: s.scan_text("d1", limit=5, model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=0, model=MODEL), lambda s: s.scan_text(["d1"], limit=1001, model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=True, model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=5, after="d1", model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=5, after=("", 0), model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=5, after=("d1", -1), model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=5, after=("d1", True), model=MODEL),
+    lambda s: s.scan_text(["d1"], limit=5, after=("d1", 0, 1), model=MODEL),
+    lambda s: s.fetch_matches([0.0], [("d1", 0)], model=MODEL), lambda s: s.fetch_matches([1.0], "d1", model=MODEL),
+    lambda s: s.fetch_matches([1.0], [("d1", -1)], model=MODEL), lambda s: s.fetch_matches([1.0], [("", 0)], model=MODEL),
+    lambda s: s.fetch_matches([1.0], [("d1", "0")], model=MODEL), lambda s: s.fetch_matches([1.0], [None], model=MODEL),
+    lambda s: s.fetch_matches([1.0], [("d1", i) for i in range(1001)], model=MODEL)])
 def test_an_invalid_scope_or_query_opens_no_connection(call):
     with pytest.raises(ValueError):
         call(PostgresChunkStore(_never))
@@ -130,6 +146,47 @@ def test_an_empty_scope_opens_no_connection():
     store = PostgresChunkStore(_never)
     assert store.search([1.0], [], 4, model=MODEL) == [] and store.unindexed([], model=MODEL) == ()
     assert store.save([], [], model=MODEL) == 0
+    assert store.scan_text([], limit=50, model=MODEL) == [] and store.fetch_matches([1.0], [], model=MODEL) == []
+
+
+# ----------------------------------------------------------------------------- scan and fetch (ADR 0017)
+def _chunk_row(document_id="d1", index=0, text="testo", **extra):
+    return {"document_id": document_id, "filename": "fattura.pdf", "page_number": 2, "chunk_index": index,
+            "text_utf8": text.encode("utf-8"), **extra}
+
+
+@pytest.mark.offline
+def test_scan_text_first_page_is_scoped_ordered_and_never_reads_the_embedding():
+    session = Session(Cursor(many=[_chunk_row("d1", 0, "uno"), _chunk_row("d1", 1, "due\x00x")]))
+    found = PostgresChunkStore(_connect(session, [])).scan_text(["d1", "d2"], limit=50, model=MODEL, tenant_id="t")
+    ((query, params),) = session.statements
+    assert params == ("t", MODEL, ["d1", "d2"], 50)
+    assert "c.tenant_id = %s" in query and "c.embedding_model = %s" in query and "c.document_id = ANY(%s)" in query
+    assert "d.removed_at IS NULL" in query and "ORDER BY c.document_id, c.chunk_index LIMIT %s" in query
+    assert ">" not in query and not re.search(r"c\.embedding\b", query) and "<=>" not in query
+    assert [(c.document_id, c.chunk_index, c.page_number, c.filename, c.text) for c in found] == [
+        ("d1", 0, 2, "fattura.pdf", "uno"), ("d1", 1, 2, "fattura.pdf", "due\x00x")]
+
+
+@pytest.mark.offline
+def test_scan_text_next_page_continues_after_the_given_key():
+    session = Session(Cursor())
+    PostgresChunkStore(_connect(session, [])).scan_text(["d1"], limit=50, after=("d1", 7), model=MODEL, tenant_id="t")
+    ((query, params),) = session.statements
+    assert "(c.document_id, c.chunk_index) > (%s, %s)" in query and query.count("%s") == len(params)
+    assert params == ("t", MODEL, ["d1"], "d1", 7, 50)
+
+
+@pytest.mark.offline
+def test_fetch_matches_asks_for_exactly_the_given_keys_of_this_tenant_with_their_distance():
+    session = Session(Cursor(many=[_chunk_row("d1", 3, "tre", distance=0.25)]))
+    found = PostgresChunkStore(_connect(session, [])).fetch_matches([1.0, 0.0], [("d1", 3), ("d2", 0)], model=MODEL,
+                                                                    tenant_id="t")
+    ((query, params),) = session.statements
+    assert "unnest(%s::text[], %s::integer[])" in query and "c.embedding <=> %s::vector AS distance" in query
+    assert "d.removed_at IS NULL" in query and "c.tenant_id = %s" in query and "c.embedding_model = %s" in query
+    assert params == ("[1.0,0.0]", "t", MODEL, ["d1", "d2"], [3, 0])
+    assert [(m.document_id, m.chunk_index, m.text, m.distance) for m in found] == [("d1", 3, "tre", 0.25)]
 
 
 @pytest.mark.offline
@@ -203,7 +260,9 @@ def test_mark_removed_deletes_chunks_in_the_same_transaction():
     ("remove_document", lambda s: s.remove_document("d1", tenant_id="t")),
     ("count", lambda s: s.count("d1", model=MODEL, tenant_id="t")),
     ("unindexed", lambda s: s.unindexed(["d1"], model=MODEL, tenant_id="t")),
-    ("search", lambda s: s.search([1.0, 0.0], ["d1"], 3, model=MODEL, tenant_id="t"))])
+    ("search", lambda s: s.search([1.0, 0.0], ["d1"], 3, model=MODEL, tenant_id="t")),
+    ("scan_text", lambda s: s.scan_text(["d1"], limit=50, model=MODEL, tenant_id="t")),
+    ("fetch_matches", lambda s: s.fetch_matches([1.0, 0.0], [("d1", 0)], model=MODEL, tenant_id="t"))])
 def test_every_chunk_store_method_binds_its_tenant_first(name, call):
     """The binding is the first statement of the one transaction of the method (ADR 0010)."""
     statements = []

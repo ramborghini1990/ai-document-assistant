@@ -301,3 +301,16 @@ def test_schema_setup_refuses_a_bypassrls_role(server):
         db.execute(f'ALTER ROLE "{role["tableowner"]}" BYPASSRLS')
     with pytest.raises(StorageError, match="BYPASSRLS"):
         pg_schema.ensure_postgres_tables()
+
+
+def test_the_lexical_scan_and_the_fetch_run_under_the_tenant_of_the_session(server):
+    """ADR 0017: the new chunk reads are bound to a tenant like every other statement of the application role."""
+    with server.admin() as db:
+        owners = {r["tenant_id"]: r["document_id"] for r in
+                  db.execute("SELECT tenant_id, document_id FROM document_chunks").fetchall()}
+    store = PostgresChunkStore()
+    both = [owners["a"], owners["b"]]
+    for tenant in ("a", "b"):
+        assert [c.document_id for c in store.scan_text(both, model="m", limit=10, tenant_id=tenant)] == [owners[tenant]]
+        found = store.fetch_matches([1.0, 0.0], [(owners["a"], 0), (owners["b"], 0)], model="m", tenant_id=tenant)
+        assert [m.document_id for m in found] == [owners[tenant]]

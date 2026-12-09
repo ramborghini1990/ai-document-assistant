@@ -255,6 +255,37 @@ def get_rag_context_settings() -> RagContextSettings:
     return settings
 
 
+RETRIEVAL_MODES = ("hybrid", "dense")
+RAG_HYBRID_POOL_MAX = 1000      # a storage search returns at most this many rows (`prepare.MAX_LIST_LIMIT`; a test pins both)
+
+
+@dataclass(frozen=True)
+class RagRetrievalSettings:
+    """How a chat question finds its chunks (ADR 0017)."""
+
+    mode: str           # "hybrid": dense + lexical fused (RRF); "dense": the vector search alone, as before
+    rrf_k: int          # damping constant of Reciprocal Rank Fusion
+    pool: int           # candidates each list contributes, at least (and never fewer than twice the chunks returned)
+
+    @property
+    def hybrid(self) -> bool:
+        return self.mode == "hybrid"
+
+
+def get_rag_retrieval_settings() -> RagRetrievalSettings:
+    """`RAG_RETRIEVAL_MODE` (`hybrid`, the default, or `dense`), `RAG_RRF_K` (60) and `RAG_HYBRID_POOL` (20, at most 1000). Read on every
+    call. A blank or unknown mode, and a number that is not a whole number of at least 1, are configuration errors: the
+    mode never falls back to another one."""
+    raw = os.getenv("RAG_RETRIEVAL_MODE")
+    mode = "hybrid" if raw is None else raw.strip().lower()
+    if mode not in RETRIEVAL_MODES:
+        raise ValueError(f"RAG_RETRIEVAL_MODE must be one of {', '.join(RETRIEVAL_MODES)} (got {raw!r}).")
+    pool = _whole_number_env("RAG_HYBRID_POOL", 20, 1)
+    if pool > RAG_HYBRID_POOL_MAX:
+        raise ValueError(f"RAG_HYBRID_POOL must be between 1 and {RAG_HYBRID_POOL_MAX} (got {pool}).")
+    return RagRetrievalSettings(mode=mode, rrf_k=_whole_number_env("RAG_RRF_K", 60, 1), pool=pool)
+
+
 # --- Worker concurrency (ADR 0011). Read from the environment on every call. ---
 def check_worker_concurrency(jobs_at_once: object, *, autoscale: object = None) -> None:
     """Without `DATABASE_URL` a worker runs one job at a time: the vectors are in Chroma's local store, which is not

@@ -9,7 +9,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol
 from app.domain.alerts import AlertKey
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue, Record
-from app.storage.protocols import (ChunkMatch, ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
+from app.storage.protocols import (ChunkMatch, ChunkText, ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
                                    StoredKpiSnapshot, StoredMessage, StoredProfile, StoredRecipient)
 
 DOCUMENT_COLUMNS = "id, tenant_id, user_id, filename, uploaded_at, removed_at"
@@ -51,6 +51,14 @@ def to_chunk_match(row: Row, text: str) -> ChunkMatch:
     return ChunkMatch(
         document_id=str(row["document_id"]), filename=str(row["filename"]), page_number=int(row["page_number"]),
         chunk_index=int(row["chunk_index"]), text=text, distance=float(row["distance"]),
+    )
+
+
+def to_chunk_text(row: Row, text: str) -> ChunkText:
+    """`text` is passed apart, as for `to_chunk_match`."""
+    return ChunkText(
+        document_id=str(row["document_id"]), filename=str(row["filename"]), page_number=int(row["page_number"]),
+        chunk_index=int(row["chunk_index"]), text=text,
     )
 
 

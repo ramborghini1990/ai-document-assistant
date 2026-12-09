@@ -246,6 +246,28 @@ def chunks(value: object, embeddings: object) -> Tuple[int, List[ChunkRow]]:
     return dimension, out
 
 
+def chunk_key(owner: str, value: object) -> Tuple[str, int]:
+    """`(document_id, chunk_index)`: a non-blank upload id and a position from 0."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError(f"{owner} must be a (document_id, chunk_index) pair")
+    document_id, position = value
+    if not isinstance(document_id, str) or not document_id.strip():
+        raise ValueError(f"{owner} needs a non-empty document_id")
+    if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+        raise ValueError(f"{owner} needs a chunk_index that is a whole number from 0")
+    return document_id, position
+
+
+def chunk_keys(owner: str, values: object) -> List[Tuple[str, int]]:
+    """The pairs of `chunk_key`, at most `MAX_LIST_LIMIT` of them."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+        raise ValueError(f"{owner} must be an iterable of (document_id, chunk_index) pairs")
+    out = [chunk_key(f"{owner}[{index}]", item) for index, item in enumerate(values)]
+    if len(out) > MAX_LIST_LIMIT:
+        raise ValueError(f"{owner} holds at most {MAX_LIST_LIMIT} keys")
+    return out
+
+
 def records(document_id: str, result: ExtractionResult) -> List[RecordRow]:
     """Every record must already carry the upload id; it is never stamped here."""
     out: List[RecordRow] = []
