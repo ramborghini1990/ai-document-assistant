@@ -57,11 +57,11 @@ def test_remove_deletes_only_that_upload_by_id(index):
 def test_a_retrieved_chunk_carries_text_page_name_id_and_distance(index):
     _add(index, "doc-a", "contenuto di A")
     (found,) = index.retrieve("importo", ["doc-a"], 5)
-    assert set(found) == {"text", "metadata", "page_number", "document_name", "document_id", "distance"}
+    assert set(found) == {"text", "metadata", "page_number", "document_name", "document_id", "chunk_index", "distance"}
     assert (found["text"], found["page_number"], found["document_name"], found["document_id"]) == \
         ("contenuto di A", 1, "fattura.pdf", "doc-a")
     assert found["metadata"] == {"document_name": "fattura.pdf", "page_number": 1, "char_length": 14,
-                                 "document_id": "doc-a"}
+                                 "document_id": "doc-a", "chunk_index": 0}
     assert found["distance"] == pytest.approx(0.0, abs=1e-6)
 
 

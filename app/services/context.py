@@ -1,6 +1,7 @@
 """`ServiceContext`: everything a use-case needs, injected. No Streamlit, no globals."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Callable, Optional
@@ -27,6 +28,7 @@ class ServiceContext:
     tenant_id: Optional[str] = None
     today: Callable[[], date] = date.today
     now: Callable[[], datetime] = datetime.now
+    sleep: Callable[[float], None] = time.sleep      # the wait of a rate-limited embedding call (ADR 0015); tests inject a fake
     jobs: Optional[JobQueue] = None                  # background jobs (ADR 0003): both ports are needed to submit one
     staging: Optional[UploadStaging] = None
     job_stale_seconds: int = 900                     # a running job with no heartbeat for this long is `worker_lost`

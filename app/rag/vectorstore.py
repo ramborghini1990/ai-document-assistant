@@ -65,6 +65,11 @@ def store_chunks_in_chromadb(
         }
         if chunk.get("document_id"):          # identity of the upload; absent on legacy chunks
             meta["document_id"] = chunk["document_id"]
+        if chunk.get("chunk_index") is not None:       # position in the upload; absent on chunks stored before ADR 0015
+            position = chunk["chunk_index"]
+            if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+                raise ValueError(f"chunk_index must be a whole number from 0 (got {position!r}).")
+            meta["chunk_index"] = position
         metadatas.append(meta)
 
     collection.upsert(

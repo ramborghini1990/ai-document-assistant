@@ -69,8 +69,9 @@ def test_results_have_the_shape_of_the_local_index(parts):
     parts.store.matches = [ChunkMatch("d1", "fattura.pdf", 2, 0, "contenuto", 0.25)]
     (found,) = parts.index.retrieve("importo", ["d1"], 3)
     assert found == {"text": "contenuto", "page_number": 2, "document_name": "fattura.pdf", "document_id": "d1",
-                     "distance": 0.25, "metadata": {"document_name": "fattura.pdf", "page_number": 2,
-                                                    "char_length": 9, "document_id": "d1"}}
+                     "chunk_index": 0, "distance": 0.25,
+                     "metadata": {"document_name": "fattura.pdf", "page_number": 2, "char_length": 9,
+                                  "document_id": "d1", "chunk_index": 0}}
 
 
 @pytest.mark.offline

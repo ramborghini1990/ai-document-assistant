@@ -22,12 +22,27 @@ class FakeEmbedder:
     def __init__(self) -> None:
         self.fail = False
         self.calls = 0
+        self.script: List[Optional[Exception]] = []     # one entry per call: an error to raise, or None to answer
+        self.sizes: List[int] = []                      # number of texts of every call, in order
+        self.max_texts: Optional[int] = None            # a request with more texts is refused for its size
+        self.max_chars: Optional[int] = None            # ... or with more characters in total
+        self.seen: List[str] = []                       # every text that was answered, in order
+        self.dimension_of = lambda text: len(VECTOR)    # vector size per text (to simulate a model that changes it)
 
     def embed(self, texts: Sequence[str]) -> List[List[float]]:
+        from app.rag.errors import EmbeddingPayloadTooLarge
         self.calls += 1
+        self.sizes.append(len(texts))
         if self.fail:
             raise RuntimeError("embedding service down")
-        return [list(VECTOR) for _ in texts]
+        step = self.script.pop(0) if self.script else None
+        if step is not None:
+            raise step
+        if (self.max_texts is not None and len(texts) > self.max_texts) or (
+                self.max_chars is not None and sum(len(t) for t in texts) > self.max_chars):
+            raise EmbeddingPayloadTooLarge("request too large")
+        self.seen.extend(texts)
+        return [[1.0] + [0.0] * (self.dimension_of(t) - 1) for t in texts]       # VECTOR itself at the default size
 
 
 class FakeIndex:
@@ -39,6 +54,8 @@ class FakeIndex:
         self.fail_retrieve = False
         self.removed: List[str] = []
         self.tenants: List[Tuple[str, Optional[str]]] = []      # (method, tenant_id) of every call
+        self.top_ks: List[int] = []                             # `top_k` of every retrieval
+        self.scopes: List[Tuple[str, ...]] = []                 # the document ids of every retrieval
 
     def add_chunks(self, chunks: Sequence[Dict[str, Any]], embeddings: Sequence[Sequence[float]], *,
                    tenant_id: Optional[str] = None) -> int:
@@ -60,6 +77,8 @@ class FakeIndex:
     def retrieve(self, query: str, document_ids: Sequence[str], top_k: int, *,
                  tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         self.tenants.append(("retrieve", tenant_id))
+        self.top_ks.append(top_k)
+        self.scopes.append(tuple(document_ids))
         if self.fail_retrieve:
             raise RuntimeError("retrieval failed")
         ids = set(document_ids)

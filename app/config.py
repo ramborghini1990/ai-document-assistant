@@ -189,6 +189,72 @@ def get_alert_dispatch_time() -> Optional[Tuple[int, int]]:
     return int(found.group(1)), int(found.group(2))
 
 
+# --- Large-document RAG scaling (ADR 0015). Read from the environment on every call. ---
+@dataclass(frozen=True)
+class EmbedBatchSettings:
+    """How ingestion sends chunks to the embedding model: size-bounded sub-batches, and how long it waits when the
+    service says it is busy."""
+
+    max_items: int                      # texts per request
+    max_chars: int                      # characters per request (a longer single text is sent alone, never cut)
+    rate_limit_attempts: int            # tries of one sub-batch while the service is rate limited
+    rate_limit_max_wait_seconds: int    # total wait of one ingestion (the service also keeps it below the job's stale window)
+
+
+def get_embed_batch_settings() -> EmbedBatchSettings:
+    """`EMBED_BATCH_MAX_ITEMS` (90), `EMBED_BATCH_MAX_CHARS` (100000: 90 chunks of the default size still travel
+    together), `EMBED_RATE_LIMIT_ATTEMPTS` (5) and `EMBED_RATE_LIMIT_MAX_WAIT_SECONDS` (300). A blank, zero or
+    non-numeric value is a configuration error."""
+    return EmbedBatchSettings(
+        max_items=_whole_number_env("EMBED_BATCH_MAX_ITEMS", 90, 1),
+        max_chars=_whole_number_env("EMBED_BATCH_MAX_CHARS", 100_000, 1),
+        rate_limit_attempts=_whole_number_env("EMBED_RATE_LIMIT_ATTEMPTS", 5, 1),
+        rate_limit_max_wait_seconds=_whole_number_env("EMBED_RATE_LIMIT_MAX_WAIT_SECONDS", 300, 1))
+
+
+RAG_CONTEXT_NOTE_ALLOWANCE = 1500       # characters kept free, in the sources' share, for the list of the sources left out
+RAG_CONTEXT_HEADER_ALLOWANCE = 300      # ... and for the "[Source n | Pages: ... | Doc: ...]" line in front of a source
+RAG_STRUCTURED_MIN_CHARS = 400          # the least the extracted data may be given: its header, one record and a note
+
+
+@dataclass(frozen=True)
+class RagContextSettings:
+    """The prompt budget of a chat question over a large workspace. Sizes are in characters, not tokens: no tokenizer is
+    a dependency, and the budget is an upper bound the operator tunes to the model window. It covers the document
+    context only (extracted data + sources); the fixed instructions and the schema guidelines come on top."""
+
+    max_chars: int                      # document context of the prompt (structured data + sources)
+    structured_share_percent: int       # most of `max_chars` the extracted data may take; the rest goes to the sources
+    large_doc_chunks: int               # a workspace with more indexed chunks than this uses the large-document path
+    large_top_k: int                    # sources retrieved on that path
+
+    @property
+    def structured_max_chars(self) -> int:
+        return self.max_chars * self.structured_share_percent // 100
+
+
+def get_rag_context_settings() -> RagContextSettings:
+    """`RAG_CONTEXT_MAX_CHARS` (24000), `RAG_STRUCTURED_SHARE_PERCENT` (40, from 10 to 90), `RAG_LARGE_DOC_CHUNKS` (300)
+    and `RAG_LARGE_TOP_K` (12). Both shares must be usable: the extracted data gets at least
+    `RAG_STRUCTURED_MIN_CHARS`, and what is left holds one chunk with its header and the note of the omitted sources, so a page of
+    sources is never empty and the budget is never overrun."""
+    max_chars = _whole_number_env("RAG_CONTEXT_MAX_CHARS", 24_000, 1)
+    share = _whole_number_env("RAG_STRUCTURED_SHARE_PERCENT", 40, 10)
+    if share > 90:
+        raise ValueError(f"RAG_STRUCTURED_SHARE_PERCENT must be between 10 and 90 (got {share}).")
+    settings = RagContextSettings(
+        max_chars=max_chars, structured_share_percent=share,
+        large_doc_chunks=_whole_number_env("RAG_LARGE_DOC_CHUNKS", 300, 1),
+        large_top_k=_whole_number_env("RAG_LARGE_TOP_K", 12, 1))
+    sources = max_chars - settings.structured_max_chars
+    needed = RAG_CHUNK_SIZE + RAG_CONTEXT_HEADER_ALLOWANCE + RAG_CONTEXT_NOTE_ALLOWANCE
+    if settings.structured_max_chars < RAG_STRUCTURED_MIN_CHARS or sources < needed:
+        raise ValueError(
+            f"RAG_CONTEXT_MAX_CHARS ({max_chars}) is too small for RAG_STRUCTURED_SHARE_PERCENT ({share}): the extracted "
+            f"data needs at least {RAG_STRUCTURED_MIN_CHARS} characters and the sources at least {needed}.")
+    return settings
+
+
 # --- Worker concurrency (ADR 0011). Read from the environment on every call. ---
 def check_worker_concurrency(jobs_at_once: object, *, autoscale: object = None) -> None:
     """Without `DATABASE_URL` a worker runs one job at a time: the vectors are in Chroma's local store, which is not

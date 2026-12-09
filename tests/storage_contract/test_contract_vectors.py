@@ -90,5 +90,15 @@ def test_both_backends_return_the_same_result_shape(index, add):
     (found,) = index.retrieve("domanda", [document], 5, tenant_id="a")
     found.pop("distance")
     assert found == {"text": "medio", "page_number": 1, "document_name": "fattura.pdf", "document_id": document,
+                     "chunk_index": 0,
                      "metadata": {"document_name": "fattura.pdf", "page_number": 1, "char_length": 5,
-                                  "document_id": document}}
+                                  "document_id": document, "chunk_index": 0}}
+
+
+@pytest.mark.offline
+def test_both_backends_return_the_position_of_each_chunk_in_its_upload(index, add):
+    """The merge of adjacent chunks (ADR 0015) trusts this number: it must be the same on Chroma and on pgvector."""
+    document = add("lontano", "medio", "vicino")
+    found = index.retrieve("domanda", [document], 3, tenant_id="a")
+    assert {c["text"]: c["chunk_index"] for c in found} == {"lontano": 0, "medio": 1, "vicino": 2}
+    assert all(c["metadata"]["chunk_index"] == c["chunk_index"] for c in found)

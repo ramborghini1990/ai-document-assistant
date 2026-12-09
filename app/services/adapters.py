@@ -81,9 +81,10 @@ class ChromaVectorIndex:
 def _as_chunk(match: ChunkMatch) -> Dict[str, Any]:
     """The result shape of `retrieve_relevant_chunks`, which the prompt builder reads."""
     metadata = {"document_name": match.filename, "page_number": match.page_number, "char_length": len(match.text),
-                "document_id": match.document_id}
+                "document_id": match.document_id, "chunk_index": match.chunk_index}
     return {"text": match.text, "metadata": metadata, "page_number": match.page_number,
-            "document_name": match.filename, "document_id": match.document_id, "distance": match.distance}
+            "document_name": match.filename, "document_id": match.document_id, "chunk_index": match.chunk_index,
+            "distance": match.distance}
 
 
 class PgVectorIndex:

@@ -260,3 +260,177 @@ def test_build_chat_structured_context_edge_cases():
     assert build_chat_structured_context(ghost, ["x.pdf"]) == ChatStructuredContext()
 
 
+
+
+# ----------------------------------------------------------------------------- large-document prompts (ADR 0015)
+import hashlib  # noqa: E402
+
+from app.config import RAG_CONTEXT_NOTE_ALLOWANCE  # noqa: E402
+
+GOLDEN_SHA256 = "47f9d42f5eb7ea8b9ef2af2f150cedbbcf1168cd0e0a0b3c1bdac3cbfc040bbe"      # of the prompt before ADR 0015
+
+
+def _source(i, page=None, doc="manuale.pdf", size=300, pages=None):
+    chunk = {"text": f"contenuto {i} " + "x" * size, "page_number": page if page is not None else i,
+             "document_name": doc, "document_id": f"id-{doc}"}
+    if pages is not None:
+        chunk["pages"] = pages
+    return chunk
+
+
+def _context_of(prompt):
+    return prompt.split("DOCUMENT CONTEXT:\n", 1)[1].split("\n---\n\nUSER QUESTION:", 1)[0]
+
+
+@pytest.mark.offline
+def test_the_default_prompt_is_byte_identical_to_the_one_before_the_budget_existed():
+    chunks = [{"text": " Prima fonte. ", "page_number": 3, "document_name": "a.pdf"},
+              {"text": "Seconda fonte.", "metadata": {"page_number": 7, "document_name": "unknown"}}]
+    prompt = build_rag_prompt("Qual è la scadenza?", chunks, structured_context="DATI",
+                              domain_guidelines=["g1", " ", "g2"])
+    assert hashlib.sha256(prompt.encode("utf-8")).hexdigest() == GOLDEN_SHA256
+    assert "[Source 1 | Page: 3 | Doc: a.pdf]:\nPrima fonte." in prompt and "[Source 2 | Page: 7]:" in prompt
+
+
+@pytest.mark.offline
+def test_a_context_page_without_a_budget_is_refused_not_ignored():
+    with pytest.raises(ValueError, match="max_context_chars"):
+        build_rag_prompt("domanda", [_source(1)], context_page=2)
+
+
+@pytest.mark.offline
+def test_a_merged_source_shows_its_exact_page_range():
+    prompt = build_rag_prompt("domanda", [_source(1, page=41, pages=[41, 42, 43]), _source(2, page=9, pages=[9])],
+                              max_context_chars=20_000)
+    assert "[Source 1 | Pages: 41-43 | Doc: manuale.pdf]:" in prompt and "[Source 2 | Page: 9 | Doc: manuale.pdf]:" in prompt
+
+
+@pytest.mark.offline
+def test_a_budget_that_holds_everything_changes_nothing_but_the_wording_of_nothing():
+    chunks = [_source(1), _source(2)]
+    assert build_rag_prompt("domanda", chunks, max_context_chars=20_000) == build_rag_prompt("domanda", chunks)
+
+
+@pytest.mark.offline
+def test_the_context_never_exceeds_the_budget_on_any_page():
+    chunks = [_source(i, doc=f"d{i % 3}.pdf") for i in range(1, 41)]
+    budget = RAG_CONTEXT_NOTE_ALLOWANCE + 2500
+    sizes = []
+    for page in range(1, 100):
+        try:
+            prompt = build_rag_prompt("domanda", chunks, structured_context="DATI " * 40, max_context_chars=budget,
+                                      context_page=page)
+        except ValueError:
+            break
+        sizes.append(len(_context_of(prompt)))
+    assert len(sizes) >= 3 and max(sizes) <= budget
+
+
+@pytest.mark.offline
+def test_the_sources_left_out_are_listed_by_exact_document_and_pages_never_silently():
+    chunks = [_source(i, page=10 + i, doc="manuale.pdf" if i % 2 else "norma.pdf") for i in range(1, 31)]
+    budget = RAG_CONTEXT_NOTE_ALLOWANCE + 2500
+    prompt = build_rag_prompt("domanda", chunks, max_context_chars=budget)
+    context = _context_of(prompt)
+    included = {n for n in range(1, 31) if f"[Source {n} |" in context}
+    assert 0 < len(included) < 30
+    note = context.split("FONTI NON INCLUSE", 1)[1]
+    for n in set(range(1, 31)) - included:                       # every omitted source is named by its document and page
+        doc = "manuale.pdf" if n % 2 else "norma.pdf"
+        assert doc in note and str(10 + n) in note
+    assert "pagina 1 di" in note
+
+
+@pytest.mark.offline
+def test_a_later_context_page_is_disjoint_from_the_first_and_together_they_cover_every_source():
+    chunks = [_source(i) for i in range(1, 31)]
+    budget = RAG_CONTEXT_NOTE_ALLOWANCE + 2500
+    pages = []
+    for number in (1, 2, 3, 4, 5, 6, 7, 8):
+        try:
+            pages.append(_context_of(build_rag_prompt("domanda", chunks, max_context_chars=budget, context_page=number)))
+        except ValueError:
+            break
+    seen = [set(n for n in range(1, 31) if f"[Source {n} |" in page.split("FONTI NON INCLUSE")[0]) for page in pages]
+    assert len(seen) >= 3 and set().union(*seen) == set(range(1, 31))
+    assert sum(len(s) for s in seen) == 30                      # no source on two pages
+
+
+@pytest.mark.offline
+def test_a_context_page_past_the_last_is_an_error():
+    chunks = [_source(i) for i in range(1, 31)]
+    with pytest.raises(ValueError, match="context_page"):
+        build_rag_prompt("domanda", chunks, max_context_chars=RAG_CONTEXT_NOTE_ALLOWANCE + 2500, context_page=99)
+    with pytest.raises(ValueError, match="context_page"):
+        build_rag_prompt("domanda", chunks, max_context_chars=RAG_CONTEXT_NOTE_ALLOWANCE + 2500, context_page=0)
+
+
+@pytest.mark.offline
+def test_a_source_too_long_for_the_budget_is_listed_as_left_out_not_cut_or_overflowed():
+    chunks = [_source(1, size=50_000), _source(2)]
+    budget = RAG_CONTEXT_NOTE_ALLOWANCE + 2500
+    context = _context_of(build_rag_prompt("domanda", chunks, max_context_chars=budget))
+    assert len(context) <= budget and "[Source 2 |" in context and "[Source 1 |" not in context
+    assert "FONTI NON INCLUSE" in context and "manuale.pdf" in context
+
+
+@pytest.mark.offline
+def test_the_provenance_rules_and_the_question_survive_a_tight_budget():
+    chunks = [_source(i) for i in range(1, 31)]
+    prompt = build_rag_prompt("Quando scade?", chunks, structured_context="DATI", max_context_chars=4_500,
+                              domain_guidelines=["regola di dominio"])
+    assert "REGOLE DI TRASPARENZA SULLA PROVENIENZA DEI DATI:" in prompt and "regola di dominio" in prompt
+    assert prompt.rstrip().endswith("ANSWER:") and "Quando scade?" in prompt
+
+
+@pytest.mark.offline
+def test_a_structured_context_that_alone_exceeds_the_budget_is_refused():
+    with pytest.raises(ValueError, match="structured"):
+        build_rag_prompt("domanda", [_source(1)], structured_context="D" * 6000, max_context_chars=5000)
+
+
+def _many_records(n, doc="registro.pdf"):
+    return [{"source_document": doc, "source_page": i + 1, "fields": {
+        "nominativo_dipendente": {"normalized_value": f"Persona {i}", "status": "EXTRACTED"},
+        "titolo_corso": {"normalized_value": f"Corso {i}", "status": "EXTRACTED"}}} for i in range(n)]
+
+
+@pytest.mark.offline
+def test_a_structured_context_without_a_budget_is_unchanged_and_a_roomy_one_too():
+    schema = resolve_schema("training_certificate", "hr_training")
+    records = _many_records(5)
+    plain = build_document_structured_context(schema, records)
+    assert build_document_structured_context(schema, records, max_chars=100_000) == plain
+    assert build_document_structured_context(schema, records, max_chars=None) == plain
+
+
+@pytest.mark.offline
+def test_a_structured_context_over_the_budget_is_cut_by_whole_records_and_says_what_is_left_out():
+    schema = resolve_schema("training_certificate", "hr_training")
+    records = _many_records(60)
+    text = build_document_structured_context(schema, records, max_chars=1500)
+    assert len(text) <= 1500 and text.startswith("--- DATI ESTRATTI") and text.endswith("-" * 47)
+    kept = [i for i in range(60) if f"Persona {i} (Stato: EXTRACTED)" in text]
+    assert 0 < len(kept) < 60 and kept == list(range(len(kept)))             # a prefix of whole records
+    for i in kept:                                                            # a kept record is complete
+        assert f"Corso {i} (Stato: EXTRACTED)" in text
+    left = 60 - len(kept)
+    assert f"{left} record non inclusi" in text and "registro.pdf pag. " in text
+    assert f"pag. {len(kept) + 1}" in text                                   # the first omitted record is named
+
+
+@pytest.mark.offline
+def test_a_structured_budget_below_the_minimum_is_refused():
+    schema = resolve_schema("training_certificate", "hr_training")
+    with pytest.raises(ValueError, match="max_chars"):
+        build_document_structured_context(schema, _many_records(3), max_chars=50)
+
+
+@pytest.mark.offline
+def test_the_chat_structured_context_shares_one_budget_across_schemas_and_never_exceeds_it():
+    payload = {"hr_training": {"training_certificate": {"records": _many_records(80)}}}
+    whole = build_chat_structured_context(payload, None)
+    cut = build_chat_structured_context(payload, None, max_chars=2000)
+    assert len(whole.text) > 2000 and 0 < len(cut.text) <= 2000
+    assert cut.guidelines == whole.guidelines
+    assert build_chat_structured_context(payload, None, max_chars=100_000) == whole

@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from app.domain.models import DocumentRef
 from app.rag.chunker import split_text_into_chunks
 from app.services.context import ServiceContext
+from app.services.embedding_batches import embed_texts
 from app.services.errors import AmbiguousDocumentNames, NoDocuments, UnreadableDocument
 from app.services.results import IngestResult
 from app.storage.errors import NotFound
@@ -51,7 +52,7 @@ def ingest_document(ctx: ServiceContext, file: object, name: str, on_step: Optio
         raise UnreadableDocument("Il documento non ha prodotto chunk validi.")
 
     step(0.35, f"{len(chunks)} segmenti - indicizzazione vettoriale in corso")
-    embeddings = ctx.embedder.embed([c["text"] for c in chunks])
+    embeddings = embed_texts(ctx, [c["text"] for c in chunks], _embedding_progress(step, len(chunks)))
     if len(embeddings) != len(chunks):
         raise RuntimeError("the embedder returned a different number of vectors than chunks")
 
@@ -64,6 +65,20 @@ def ingest_document(ctx: ServiceContext, file: object, name: str, on_step: Optio
         _roll_back(ctx, document_id)
         raise
     return IngestResult(document_id=document_id, name=name, chunks=len(chunks), pages=len(pages))
+
+
+def _embedding_progress(step: StepFn, count: int) -> Callable[[int, int, Optional[float]], None]:
+    """Maps the embedding of `count` chunks onto the 0.35 - 0.85 stretch of the upload. The last batch is not reported
+    here: the step that follows (0.85) says it is done, so a document that fits one batch reports what it always did."""
+
+    def report(done: int, total: int, waiting: Optional[float]) -> None:
+        fraction = 0.35 + 0.5 * done / total
+        if waiting is not None:
+            step(fraction, f"{count} segmenti - limite di richieste del servizio, attesa di {waiting:g} s")
+        elif done < total:
+            step(fraction, f"{count} segmenti - indicizzazione vettoriale {done}/{total}")
+
+    return report
 
 
 def _roll_back(ctx: ServiceContext, document_id: str) -> None:

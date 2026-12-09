@@ -156,3 +156,85 @@ def test_the_ingestion_rollback_passes_the_context_tenant_to_the_index(other_ten
     with pytest.raises(RuntimeError, match="index unavailable"):
         ingest_document(other_tenant, _file(), "fattura.pdf")
     assert fakes.index.tenants == [("add", "tenant-b"), ("remove", "tenant-b")]
+
+
+# ----------------------------------------------------------------------------- large documents (ADR 0015)
+def _long_file(chunks: int):
+    """One page of about `chunks` chunks (the default chunk step is 800 characters)."""
+    return _file(text="".join(f"riga {i:05d} " + "x" * 30 + "\n" for i in range(chunks * 800 // 42 + 1)))
+
+
+@pytest.fixture
+def quiet(ctx):
+    """The context with a sleep that never sleeps, and its record of the waits."""
+    import dataclasses
+    waits = []
+    return dataclasses.replace(ctx, sleep=waits.append), waits
+
+
+@pytest.mark.offline
+def test_a_large_document_is_embedded_in_several_calls_and_stored_whole_and_in_order(quiet, fakes, monkeypatch):
+    context, _ = quiet
+    monkeypatch.setenv("EMBED_BATCH_MAX_ITEMS", "40")
+    result = ingest_document(context, _long_file(130), "grande.pdf")
+    assert result.chunks > 120 and len(fakes.embedder.sizes) >= 4 and max(fakes.embedder.sizes) <= 40
+    assert sum(fakes.embedder.sizes) == result.chunks
+    assert [c["text"] for c in fakes.index.chunks] == fakes.embedder.seen
+    assert {c["document_id"] for c in fakes.index.chunks} == {result.document_id}
+
+
+@pytest.mark.offline
+def test_progress_of_a_large_document_is_real_monotonic_and_stays_between_the_fixed_steps(quiet, fakes, monkeypatch):
+    context, _ = quiet
+    monkeypatch.setenv("EMBED_BATCH_MAX_ITEMS", "30")
+    steps = []
+    ingest_document(context, _long_file(100), "grande.pdf", on_step=lambda f, label: steps.append((f, label)))
+    fractions = [f for f, _ in steps]
+    assert fractions == sorted(fractions) and fractions[0] == 0.05 and round(fractions[-1], 2) == 0.85
+    embedding = [(f, label) for f, label in steps if "indicizzazione vettoriale" in label and "/" in label]
+    assert len(embedding) >= 2 and all(0.35 < f < 0.85 for f, _ in embedding)
+    assert embedding[0][1].endswith(f"30/{embedding[0][1].split('/')[-1]}")
+
+
+@pytest.mark.offline
+def test_a_rate_limit_is_waited_out_and_reported_with_the_wait(quiet, fakes):
+    from app.rag.errors import EmbeddingRateLimited
+    context, waits = quiet
+    fakes.embedder.script = [EmbeddingRateLimited("busy")]
+    steps = []
+    result = ingest_document(context, _file(), "fattura.pdf", on_step=lambda f, label: steps.append((f, label)))
+    assert result.chunks == 1 and waits == [2]
+    assert any("attesa di 2 s" in label for _, label in steps)
+
+
+@pytest.mark.offline
+def test_a_failure_midway_leaves_no_row_no_pages_and_no_chunks(quiet, fakes, monkeypatch):
+    context, _ = quiet
+    monkeypatch.setenv("EMBED_BATCH_MAX_ITEMS", "20")
+    fakes.embedder.script = [None, None, RuntimeError("embedding service down")]
+    with pytest.raises(RuntimeError, match="embedding service down"):
+        ingest_document(context, _long_file(100), "grande.pdf")
+    assert context.repos.documents.list_documents(include_removed=True) == [] and fakes.index.chunks == []
+    assert fakes.embedder.calls == 3                                     # not retried
+
+
+@pytest.mark.offline
+def test_an_exhausted_rate_limit_raises_the_typed_error_and_persists_nothing(quiet, fakes, monkeypatch):
+    from app.rag.errors import EmbeddingRateLimited
+    context, waits = quiet
+    monkeypatch.setenv("EMBED_RATE_LIMIT_ATTEMPTS", "2")
+    fakes.embedder.script = [EmbeddingRateLimited("busy")] * 4
+    with pytest.raises(EmbeddingRateLimited):
+        ingest_document(context, _file(), "fattura.pdf")
+    assert waits == [2]
+    assert context.repos.documents.list_documents(include_removed=True) == [] and fakes.index.chunks == []
+
+
+@pytest.mark.offline
+def test_a_single_chunk_refused_for_its_size_fails_the_upload_without_cutting_it(quiet, fakes):
+    from app.rag.errors import EmbeddingPayloadTooLarge
+    context, _ = quiet
+    fakes.embedder.max_chars = 10
+    with pytest.raises(EmbeddingPayloadTooLarge):
+        ingest_document(context, _file(text="un testo piu' lungo di dieci caratteri"), "fattura.pdf")
+    assert fakes.embedder.seen == [] and fakes.index.chunks == []

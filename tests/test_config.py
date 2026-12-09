@@ -195,3 +195,54 @@ def test_blank_or_inconsistent_auth_setting_is_an_error_never_a_fallback(monkeyp
     _auth_env(monkeypatch, **changes)
     with pytest.raises(ValueError, match=named):
         get_jwt_settings()
+
+
+# ----------------------------------------------------------------------------- large-document scaling (ADR 0015)
+@pytest.mark.offline
+def test_large_document_defaults(monkeypatch):
+    from app.config import get_embed_batch_settings, get_rag_context_settings
+    for name in ("EMBED_BATCH_MAX_ITEMS", "EMBED_BATCH_MAX_CHARS", "EMBED_RATE_LIMIT_ATTEMPTS",
+                 "EMBED_RATE_LIMIT_MAX_WAIT_SECONDS", "RAG_CONTEXT_MAX_CHARS", "RAG_STRUCTURED_SHARE_PERCENT",
+                 "RAG_LARGE_DOC_CHUNKS", "RAG_LARGE_TOP_K"):
+        monkeypatch.delenv(name, raising=False)
+    embed, rag = get_embed_batch_settings(), get_rag_context_settings()
+    assert (embed.max_items, embed.max_chars, embed.rate_limit_attempts, embed.rate_limit_max_wait_seconds) == (
+        90, 100_000, 5, 300)
+    assert (rag.max_chars, rag.structured_share_percent, rag.large_doc_chunks, rag.large_top_k) == (24_000, 40, 300, 12)
+    assert embed.max_items * RAG_CHUNK_SIZE <= embed.max_chars        # a full default batch is not split by the char limit
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name, getter", [
+    ("EMBED_BATCH_MAX_ITEMS", "get_embed_batch_settings"), ("EMBED_BATCH_MAX_CHARS", "get_embed_batch_settings"),
+    ("EMBED_RATE_LIMIT_ATTEMPTS", "get_embed_batch_settings"),
+    ("EMBED_RATE_LIMIT_MAX_WAIT_SECONDS", "get_embed_batch_settings"),
+    ("RAG_CONTEXT_MAX_CHARS", "get_rag_context_settings"), ("RAG_STRUCTURED_SHARE_PERCENT", "get_rag_context_settings"),
+    ("RAG_LARGE_DOC_CHUNKS", "get_rag_context_settings"), ("RAG_LARGE_TOP_K", "get_rag_context_settings")])
+@pytest.mark.parametrize("value", ["", "  ", "0", "-3", "abc", "1.5"])
+def test_blank_zero_or_non_numeric_limits_are_configuration_errors(monkeypatch, name, getter, value):
+    import app.config as config
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=name):
+        getattr(config, getter)()
+
+
+@pytest.mark.offline
+def test_the_context_budget_must_leave_both_shares_usable(monkeypatch):
+    from app.config import (RAG_CONTEXT_HEADER_ALLOWANCE, RAG_CONTEXT_NOTE_ALLOWANCE, RAG_STRUCTURED_MIN_CHARS,
+                            get_rag_context_settings)
+    monkeypatch.setenv("RAG_STRUCTURED_SHARE_PERCENT", "40")
+    smallest = -(-(RAG_CHUNK_SIZE + RAG_CONTEXT_HEADER_ALLOWANCE + RAG_CONTEXT_NOTE_ALLOWANCE) * 100 // 60)
+    monkeypatch.setenv("RAG_CONTEXT_MAX_CHARS", str(smallest))
+    assert get_rag_context_settings().max_chars == smallest
+    monkeypatch.setenv("RAG_CONTEXT_MAX_CHARS", str(smallest - 10))
+    with pytest.raises(ValueError, match="RAG_CONTEXT_MAX_CHARS"):
+        get_rag_context_settings()
+    monkeypatch.setenv("RAG_CONTEXT_MAX_CHARS", "100000")
+    monkeypatch.setenv("RAG_STRUCTURED_SHARE_PERCENT", "91")
+    with pytest.raises(ValueError, match="RAG_STRUCTURED_SHARE_PERCENT"):
+        get_rag_context_settings()
+    monkeypatch.setenv("RAG_STRUCTURED_SHARE_PERCENT", "10")            # 10% of 3000 is under the structured minimum
+    monkeypatch.setenv("RAG_CONTEXT_MAX_CHARS", str(RAG_STRUCTURED_MIN_CHARS * 10 - 10))
+    with pytest.raises(ValueError, match="RAG_CONTEXT_MAX_CHARS"):
+        get_rag_context_settings()

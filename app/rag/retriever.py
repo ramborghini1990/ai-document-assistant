@@ -84,6 +84,8 @@ def retrieve_relevant_chunks(
             }
             if safe_meta.get("document_id"):      # not invented for legacy chunks
                 item["document_id"] = safe_meta["document_id"]
+            if isinstance(safe_meta.get("chunk_index"), int):      # likewise: absent on chunks stored before ADR 0015
+                item["chunk_index"] = safe_meta["chunk_index"]
             retrieved_chunks.append(item)
 
     return retrieved_chunks

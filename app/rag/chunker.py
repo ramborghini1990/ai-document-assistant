@@ -14,7 +14,9 @@ def split_text_into_chunks(
     Split document pages into chunks using the central settings.
 
     `document_id` (optional) is the identity of the upload and is stamped on every chunk; `document_name`
-    stays a display name only. Without it the chunk shape is exactly the legacy one.
+    stays a display name only. Together with it every chunk gets its `chunk_index`: the position among the chunks of
+    this upload, which is the position PostgreSQL stores too (ADR 0015). Without a `document_id` the chunk shape is
+    exactly the legacy one.
     """
     if chunk_size <= chunk_overlap:
         raise ValueError("chunk_size must be strictly greater than chunk_overlap.")
@@ -58,7 +60,8 @@ def split_text_into_chunks(
             start += step
 
     if document_id is not None:
-        for chunk in chunks:
+        for position, chunk in enumerate(chunks):
             chunk["document_id"] = document_id
+            chunk["chunk_index"] = position
 
     return chunks
