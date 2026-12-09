@@ -9,11 +9,11 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.7. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 2344 tests green / mypy strict clean on 113 files (4 gate steps).
-- Active phase: **Phase 2** (ADRs `0001`-`0012`). Done: service layer, FastAPI `/v1` with bearer tokens and roles
+  1 fallback / 2474 tests green / mypy strict clean on 115 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001`-`0014`). Done: service layer, FastAPI `/v1` with bearer tokens and roles
   (`AUTH_MODE`, default `jwt`; `headers` is SQLite only), jobs, PostgreSQL (`DATABASE_URL`, default SQLite) with
-  migration, pool, tenant-scoped tables and `pgvector` (else Chroma), forced RLS (restricted role), Docker Compose, concurrent workers (2 jobs on PostgreSQL, 1 on SQLite), alert outbox and scheduled all-tenant alert run (`ALERT_DISPATCH_TIME`).
-- Open: tenant in Chroma (SQLite installs), UI authentication, no command to requeue an `unknown` alert delivery.
+  migration, pool, tenant-scoped tables and `pgvector` (else Chroma), forced RLS (restricted role), Docker Compose, concurrent workers (2 jobs on PostgreSQL, 1 on SQLite), alert outbox and scheduled all-tenant alert run (`ALERT_DISPATCH_TIME`), UI sign-in and roles, monthly KPI trend.
+- Open: tenant in Chroma (SQLite installs), OIDC redirect untried with a real provider, no command to requeue an `unknown` alert delivery.
   The local `assistant.db` is demo data (2026-12-04): no cut-over or re-indexing; PostgreSQL starts clean.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read phase numbers from it.

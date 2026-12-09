@@ -1,13 +1,21 @@
 # Project State Tracking — Modular Platform Architecture (v2.7)
 - **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 alert delivery outbox and scheduled alert run done (ADR 0012). Open: tenant in Chroma (SQLite installs), UI authentication.
+- **Current Milestone:** Phase 2 UI sign-in and roles (ADR 0013) and monthly KPI trend (ADR 0014) done. Open: tenant in Chroma (SQLite installs), a test of the OIDC redirect against a real provider.
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 2344/2344 offline Pytest tests passing and mypy strict clean (113 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-08 against `pgvector/pgvector:pg16` (978 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
+- **Test Suite Status:** 2474/2474 offline Pytest tests passing and mypy strict clean (115 files), verified via `python check_health.py`. The opt-in live contract suite passed on 2026-12-08 against `pgvector/pgvector:pg16` (1096 tests on SQLite / Chroma and PostgreSQL 16, direct and pooled).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-09 — Phase 2: UI sign-in and roles (ADR 0013), monthly deadline KPI trend (ADR 0014)
+- Sign-in: the UI verifies the API's tokens, by OIDC sign-in or a pasted access token, and takes tenant, user and reviewer from the claims; a session is dropped when its identity or roles change (`app/ui/sign_in.py`, `app/services/auth.py`, `app/services/context.py`). New dependencies `Authlib` and `httpx` (`requirements.txt`).
+- Roles: actions a role lacks are not rendered; `auditor` and `viewer` see their tenant's documents and run no extraction (`app/ui/streamlit_app.py`, `app/services/ingestion.py`).
+- Trend: table `kpi_snapshots`, one row per tenant and month, on both backends, under row-level security and in the SQLite to PostgreSQL copy (`app/storage/sqlite_kpis.py`, `pg_kpis.py`, `deploy/postgres/10-app-role.sh`). The three deadline cards show the change since last month's observation; without one they show none (`app/services/dashboard.py`, `app/services/alerts.py`).
+- Behaviour changes: `streamlit run` needs `AUTH_*` or `AUTH_MODE=headers`; `rsga` can no longer save the company profile; only `admin` reloads schemas. `.env.example` is to be updated by hand.
+- Verification: live contract suite 1096 passed on `pgvector/pgvector:pg16`, then 109 of them again after the invariant review fixes (verdict: pass). The OIDC redirect was not tried against a real provider and the Docker image was not rebuilt.
+- Suite: 2474 passed (was 2344); mypy strict clean on 115 source files (`python check_health.py`). New tests: `tests/test_ui_auth.py`, `tests/test_ui_kpi_trend.py`, `tests/services/test_service_ui_roles.py`, `tests/storage_contract/test_contract_kpis.py`.
 
 ### 2026-12-08 — Phase 2: alert delivery outbox and scheduled alert run (ADR 0012)
 - Storage: table `alert_outbox`, one row per alert and recipient (`pending`, `sending`, `sent`, `failed`, `unknown`), with an atomic claim and the `alert_log` entry written in the same transaction; under row-level security and in the SQLite to PostgreSQL copy (`app/storage/sqlite_outbox.py`, `pg_outbox.py`, `schema.py`, `pg_schema.py`, `app/domain/alerts.py`, `deploy/postgres/10-app-role.sh`).
@@ -251,7 +259,7 @@
 - [x] Compliance deadline monitoring & alert dispatcher with simulation guardrails (UUID5, Deduplication, SMTP/SMS).
 - [x] Structured context & provenance transparency rules in RAG document chat.
 - [x] UI/UX Alignment: Streamlit frontend modernized to the inambiente design system — SVG hero banner (wind turbines + green city, official slogan, frosted-glass tenant/version pills), card-style sidebar navigation with chevrons and card-style module selector, dashboard metric cards, styled file dropzone (`app/ui/theme.py`, presentation-only; verified in a real browser at desktop and narrow widths).
-  - [ ] Month-over-month trend lines on the metric cards (e.g. "+12% rispetto al mese scorso"): the card component already supports `delta`, but it is intentionally not fed until real historical counters are persisted (no hardcoded figures).
+  - [x] Month-over-month change on the three deadline cards of *Avvisi*, from stored monthly snapshots (ADR 0014). The document page counters describe the session and get none.
 - [ ] Immediate production tuning (operational checklist):
   - [ ] Configure real SMTP / Twilio SMS credentials in `.env` (`SMTP_*`, `TWILIO_*`) so alerts stop running in simulation mode.
   - [ ] Schedule the daily alert scan (Windows Task Scheduler / cron) running `python -m app.alerts.run`.
@@ -263,7 +271,7 @@
 - **Hybrid Retrieval Engine:** Combine BM25 keyword matching with dense vector retrieval (Hybrid Search) for high-precision retrieval of legal articles and EER codes.
 - **Internal Compliance & Regulatory Database:** Dedicated repository storing company authorizations, past audits, and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground-truth for all extractions and calculations.
 - **Access Control & Telemetry:** Role-Based Access Control (RSGA / Technical Director / Auditor), SSO/LDAP integration, Prometheus metrics, and automated daily expiry daemon digests.
-- **Next priorities (set 2026-12-08):** alert outbox and per-tenant scheduler, ADR-009 in `DECISIONS.md` (API authentication / RBAC done, ADR 0009; PostgreSQL row-level security done, ADR 0010; concurrency done, ADR 0011; SSO / LDAP in the UI is open).
+- **Next priorities (set 2026-12-08):** alert outbox and per-tenant scheduler, ADR-009 in `DECISIONS.md` (API authentication / RBAC done, ADR 0009; PostgreSQL row-level security done, ADR 0010; concurrency done, ADR 0011; UI sign-in done, ADR 0013; direct LDAP is not built, it goes through the OIDC provider).
 
 ### 🔵 PHASE 3: Sovereign — Fully On-Premises GPU Architecture (12 Months)
 - **Zero Document Egress (Data Sovereignty):** 100% offline, on-premises deployment with 0 external tokens escaping the enterprise perimeter.
