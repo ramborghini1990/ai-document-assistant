@@ -159,6 +159,34 @@ def build_document_structured_context(
                 lines.append(f"• {clabel}: {str(val).strip()} (Stato: {status})")
                 items += 1
 
+        # child records declared in schema.children (ADR 0016): one numbered line per child, in order; a field that
+        # is MISSING is left out, and the status is named only when it is not EXTRACTED
+        kid_sets = rec.get("children") if isinstance(rec, dict) and isinstance(rec.get("children"), dict) else {}
+        for set_name, child_def in (getattr(schema, "children", None) or {}).items():
+            entries: List[str] = []
+            for kid in kid_sets.get(set_name) if isinstance(kid_sets.get(set_name), list) else []:
+                kid_fields = kid.get("fields") if isinstance(kid, dict) else None
+                if not isinstance(kid_fields, dict):
+                    continue
+                parts: List[str] = []
+                for kname, kdef in child_def.fields.items():
+                    kdata = kid_fields.get(kname)
+                    if not isinstance(kdata, dict) or kdata.get("status") == "MISSING":
+                        continue
+                    kval = kdata.get("normalized_value")
+                    if kval is None or str(kval).strip() == "":
+                        kval = kdata.get("raw_value")
+                    if kval is None or str(kval).strip() == "" or str(kval).strip().lower() in ("null", "none"):
+                        continue
+                    kstatus = kdata.get("status") or "EXTRACTED"
+                    parts.append(f"{kdef.label}: {str(kval).strip()}" + ("" if kstatus == "EXTRACTED" else f" (Stato: {kstatus})"))
+                if parts:
+                    entries.append("; ".join(parts))
+            if entries:
+                lines.append(f"• {child_def.label}:")
+                lines.extend(f"  {n}. {text}" for n, text in enumerate(entries, start=1))
+                items += len(entries)
+
         groups.append(_RecordGroup(tuple(lines), items, _citation(rec)))
 
     if sum(g.items for g in groups) == 0:

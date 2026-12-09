@@ -22,7 +22,8 @@ def review_grid(body: ReviewGridIn, ctx: Ctx) -> ReviewGridOut:
     version = review_service.grid_version(ctx, body.document_ids, body.module_id, body.schema_name)
     rows = review_service.review_rows(ctx, body.document_ids, body.module_id, body.schema_name)
     columns = list(rows[0]) if rows else []
-    return ReviewGridOut(version=version, columns=columns, rows=rows)
+    children = review_service.review_child_grids(ctx, body.document_ids, body.module_id, body.schema_name)
+    return ReviewGridOut.model_validate({"version": version, "columns": columns, "rows": rows, "children": children})
 
 
 @router.put("/review", dependencies=[allow(Permission.REVIEW_WRITE)])
@@ -33,7 +34,7 @@ def save_review(body: ReviewSaveIn, ctx: ActorCtx) -> ReviewOutcomeOut:
     ingestion.require_live_documents(ctx, body.document_ids)
     return ReviewOutcomeOut.model_validate(review_service.save_review_rows(
         ctx, body.document_ids, body.module_id, body.schema_name, body.rows,
-        expected_version=body.version))
+        expected_version=body.version, edited_children=body.children))
 
 
 @router.get("/documents/{document_id}/audit-events", tags=["review"], dependencies=[allow(Permission.AUDIT_READ)])

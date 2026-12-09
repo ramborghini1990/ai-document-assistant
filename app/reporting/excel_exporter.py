@@ -6,7 +6,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
 from app.reporting.analytics import analyze_payload
-from app.reporting.platform_excel_exporter import write_trend_sheet
+from app.reporting.platform_excel_exporter import write_child_sheets, write_trend_sheet
 from app.reporting.common import (
     resolve_scope,
     report_meta,
@@ -188,6 +188,9 @@ def create_styled_excel_report(
             st_cell.font = Font(name="Segoe UI", size=9, bold=True, color=color_map.get(row_status, "2E7D32"))
             st_cell.alignment = Alignment(horizontal="center")
             st_cell.border = thin_border
+
+        if schema_obj and schema_obj.children:        # one extra sheet per child set (ADR 0016)
+            write_child_sheets(wb, schema_obj, records)
 
     # تنظیم عرض ستون‌ها به صورت پویا
     for ws_item in wb.worksheets:

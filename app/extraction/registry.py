@@ -58,6 +58,24 @@ class DerivedDateDef:
 
 
 @dataclass
+class ChildDef:
+    """A declared set of child records of a schema (ADR 0016): one record per line item (e.g. each permit
+    condition), with its own fields. Children have no computed or derived fields."""
+    name: str
+    label: str
+    description: str
+    fields: Dict[str, FieldDef]
+    sheet_title: Optional[str] = None
+    #: how records stored before this child set existed kept it in one flat text field of the same name: a
+    #: `separator` between the parts of a line, and the child `fields` the parts map to, in order (ADR 0016)
+    legacy_flat: Optional[Dict[str, Any]] = None
+
+    @property
+    def required(self) -> List[str]:
+        return [f.name for f in self.fields.values() if f.required]
+
+
+@dataclass
 class SchemaDef:
     name: str
     module_id: str
@@ -70,6 +88,7 @@ class SchemaDef:
     derived: Dict[str, DerivedDateDef] = field(default_factory=dict)
     chat_guidelines: List[str] = field(default_factory=list)
     analytics: Dict[str, Any] = field(default_factory=dict)
+    children: Dict[str, ChildDef] = field(default_factory=dict)
 
     @property
     def sheet_title(self) -> Optional[str]:
@@ -123,26 +142,85 @@ class ModuleDef:
     model: str = DEFAULT_EXTRACTION_MODEL
 
 
-def _parse_schema(module_id: str, name: str, raw: Dict[str, Any], src: str) -> SchemaDef:
+def _parse_fields(raw_fields: Dict[str, Any], src: str, owner: str) -> Dict[str, FieldDef]:
+    """Field definitions of a schema (`owner` = schema name) or of a child set (`owner` = '<schema>.children.<name>')."""
     fields: Dict[str, FieldDef] = {}
-    for fname, fr in (raw.get("fields") or {}).items():
+    for fname, fr in (raw_fields or {}).items():
         ftype = fr.get("type", "string")
         if ftype not in FIELD_TYPES:
-            raise ValueError(f"{src}: {name}.{fname}: invalid type '{ftype}'")
+            raise ValueError(f"{src}: {owner}.{fname}: invalid type '{ftype}'")
         alert = fr.get("alert")
         if alert is not None:
             th = alert.get("thresholds_days")
             if ftype != "date" or not th or not all(isinstance(t, int) and t > 0 for t in th):
-                raise ValueError(f"{src}: {name}.{fname}: alert requires date type and positive int thresholds_days")
+                raise ValueError(f"{src}: {owner}.{fname}: alert requires date type and positive int thresholds_days")
         fields[fname] = FieldDef(fname, ftype, fr.get("label") or fname.replace("_", " ").title(),
                                  fr.get("description", ""), bool(fr.get("required", False)), alert)
-    if not fields:
-        raise ValueError(f"{src}: schema '{name}' has no fields")
+    return fields
 
+
+def _check_label_fields(fields: Dict[str, FieldDef], src: str, owner: str) -> None:
     for f in fields.values():
         for lf in (f.alert or {}).get("label_fields", []):
             if lf not in fields:
-                raise ValueError(f"{src}: {name}.{f.name}: unknown label_field '{lf}'")
+                raise ValueError(f"{src}: {owner}.{f.name}: unknown label_field '{lf}'")
+
+
+_CHILD_KEYS = {"label", "description", "sheet_title", "fields", "legacy_flat"}
+
+
+def _valid_sheet_title(title: Any) -> bool:
+    return isinstance(title, str) and bool(title.strip()) and len(title) <= 31 and not any(c in title for c in "[]:*?/\\")
+
+
+def _parse_legacy_flat(raw: Any, child_fields: Dict[str, FieldDef], src: str, owner: str) -> Dict[str, Any]:
+    where = f"{src}: {owner}.legacy_flat"
+    if not isinstance(raw, dict) or set(raw) != {"separator", "fields"}:
+        raise ValueError(f"{where} must be a mapping with exactly 'separator' and 'fields'")
+    sep, names = raw["separator"], raw["fields"]
+    if not isinstance(sep, str) or not sep.strip():
+        raise ValueError(f"{where}.separator must be a non-empty string")
+    if (not isinstance(names, list) or not names or len(set(map(str, names))) != len(names)
+            or any(n not in child_fields for n in names)):
+        raise ValueError(f"{where}.fields must be a non-empty list of distinct fields of the child set")
+    return {"separator": sep, "fields": list(names)}
+
+
+def _parse_children(raw_children: Any, fields: Dict[str, FieldDef], computed: Dict[str, Any],
+                    src: str, name: str) -> Dict[str, ChildDef]:
+    if raw_children is None:
+        return {}
+    if not isinstance(raw_children, dict):
+        raise ValueError(f"{src}: {name}.children must be a mapping of child set name to definition")
+    out: Dict[str, ChildDef] = {}
+    for cname, craw in raw_children.items():
+        owner = f"{name}.children.{cname}"
+        if not isinstance(craw, dict):
+            raise ValueError(f"{src}: {owner} must be a mapping")
+        if cname in fields or cname in computed:
+            raise ValueError(f"{src}: {owner}: name clashes with a field")
+        for key in craw:
+            if key not in _CHILD_KEYS:
+                raise ValueError(f"{src}: {owner}.{key}: not supported")
+        child_fields = _parse_fields(craw.get("fields") or {}, src, owner)
+        if not child_fields:
+            raise ValueError(f"{src}: {owner}: has no fields")
+        _check_label_fields(child_fields, src, owner)
+        sheet_title = craw.get("sheet_title")
+        if "sheet_title" in craw and not _valid_sheet_title(sheet_title):
+            raise ValueError(f"{src}: {owner}.sheet_title invalid for Excel")
+        legacy_flat = _parse_legacy_flat(craw.get("legacy_flat"), child_fields, src, owner) if "legacy_flat" in craw else None
+        out[cname] = ChildDef(cname, craw.get("label") or cname.replace("_", " ").title(),
+                              craw.get("description", ""), child_fields, sheet_title, legacy_flat)
+    return out
+
+
+def _parse_schema(module_id: str, name: str, raw: Dict[str, Any], src: str) -> SchemaDef:
+    fields = _parse_fields(raw.get("fields") or {}, src, name)
+    if not fields:
+        raise ValueError(f"{src}: schema '{name}' has no fields")
+
+    _check_label_fields(fields, src, name)
 
     computed: Dict[str, ComputedDef] = {}
     for cname, cr in (raw.get("computed") or {}).items():
@@ -162,6 +240,8 @@ def _parse_schema(module_id: str, name: str, raw: Dict[str, Any], src: str) -> S
         computed[cname] = ComputedDef(cname, op, inputs, cr.get("label") or cname,
                                       float(cr.get("scale", 1)), int(cr.get("decimals", 2)), cr.get("unit", ""))
 
+    children = _parse_children(raw.get("children"), fields, computed, src, name)
+
     routing = raw.get("routing") or {}
     for key in ("keywords", "strong_keywords"):
         if not all(isinstance(k, str) for k in routing.get(key, [])):
@@ -176,7 +256,12 @@ def _parse_schema(module_id: str, name: str, raw: Dict[str, Any], src: str) -> S
             if fname not in fields and fname not in computed:
                 raise ValueError(f"{src}: {name}.layout.{list_key} unknown field '{fname}'")
     for sec in layout.get("word_sections", []):
-        if sec.get("field") not in fields or sec.get("style") not in ("table", "list"):
+        target = sec.get("field")
+        if target in children:      # a child set is rendered as a table of its own records, never as a list
+            valid = sec.get("style") == "table"
+        else:
+            valid = target in fields and sec.get("style") in ("table", "list")
+        if not valid:
             raise ValueError(f"{src}: {name}.layout.word_sections invalid: {sec}")
 
     if not isinstance(layout.get("hide_status_column", False), bool):
@@ -283,6 +368,7 @@ def _parse_schema(module_id: str, name: str, raw: Dict[str, Any], src: str) -> S
         derived=derived,
         chat_guidelines=[g.strip() for g in guidelines],
         analytics=analytics,
+        children=children,
     )
 
 @lru_cache(maxsize=1)

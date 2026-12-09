@@ -17,7 +17,10 @@ from app.reporting.common import (
     cell_value,
     signoff_labels,
     split_items,
+    child_rows,
+    child_value_shown,
 )
+from app.extraction.registry import ChildDef
 
 
 def _set_cell_shading(cell, color_hex: str):
@@ -64,6 +67,57 @@ def _plain_cell(cell, text: str, bold: bool = False, align=None, size: float = 9
     if color is not None:
         run.font.color.rgb = color
     cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+
+
+def _add_child_table(doc, cdef: ChildDef, records: List[Dict[str, Any]]) -> None:
+    """One table of the child records of a child set (ADR 0016): a row per condition, in record then document order,
+    never merged across documents. A column that no row has a value for is left out; an unreadable value is shown as
+    written. A set with no child at all prints the usual "none found" line."""
+    items: List[Tuple[str, Dict[str, Any]]] = []
+    for r in records:
+        src_doc = r.get("source_document") or "-"
+        items.extend((src_doc, kid) for kid in child_rows(r, cdef))
+
+    if not items:
+        p_none = doc.add_paragraph("Nessuna prescrizione rilevata.")
+        p_none.runs[0].font.italic = True
+        p_none.runs[0].font.name = "Segoe UI"
+        p_none.runs[0].font.size = Pt(9.5)
+        return
+
+    names = [n for n in cdef.fields if any(child_value_shown(kid["fields"].get(n)) for _, kid in items)]
+    headers = ["N."] + [cdef.fields[n].label for n in names] + ["Documento Fonte"]
+    table = doc.add_table(rows=1, cols=len(headers))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = True
+    _style_table_grid(table, "C8D6C5")
+
+    for idx, text in enumerate(headers):
+        cell = table.rows[0].cells[idx]
+        cell.text = text
+        _set_cell_shading(cell, "1E4D2B")
+        hp = cell.paragraphs[0]
+        hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for run in hp.runs:
+            run.font.name = "Segoe UI"
+            run.font.bold = True
+            run.font.size = Pt(8.5)
+            run.font.color.rgb = RGBColor(255, 255, 255)
+
+    for n, (src_doc, kid) in enumerate(items, start=1):
+        cells = table.add_row().cells
+        cells[0].text = str(n)
+        cells[0].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for c_idx, name in enumerate(names, start=1):
+            value = cell_value(kid["fields"].get(name) or {})
+            cells[c_idx].text = "-" if value is None or str(value).strip() == "" else str(value)
+        cells[-1].text = src_doc
+        for cell in cells:
+            cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            for p in cell.paragraphs:
+                for run in p.runs:
+                    run.font.name = "Segoe UI"
+                    run.font.size = Pt(8.5)
 
 
 def _summary_rows(a: ConsumptionAnalysis) -> List[Tuple[str, str]]:
@@ -379,6 +433,12 @@ def create_styled_word_report(
             run_hsec = h_sec.add_run(f"{sec_no}. {sec['title']}")
             run_hsec.font.name = "Segoe UI"
             run_hsec.font.color.rgb = COLOR_PRIMARY
+
+            child_def = schema_obj.children.get(sec["field"])
+            if child_def is not None:               # a child set is a table of its own records (ADR 0016)
+                _add_child_table(doc, child_def, records)
+                doc.add_paragraph().paragraph_format.space_after = Pt(8)
+                continue
 
             items: List[Tuple[str, str]] = []
             seen_items = set()

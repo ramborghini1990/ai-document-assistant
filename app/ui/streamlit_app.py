@@ -53,7 +53,7 @@ from app.services.ingestion import (ingest_document, list_workspace, remove_docu
 from app.services.profile import load_profile, save_profile
 from app.services.reports import build_module_exports, build_platform_report
 from app.services.results import KpiTrend
-from app.services.review import review_grid, save_review_grid
+from app.services.review import review_child_grid, review_grid, save_review_grid
 from app.services.routing import list_route_options, plan_routes, reconcile_routes
 
 EXCLUDE_LABEL = "— Escludi dall'analisi —"
@@ -720,8 +720,21 @@ def render_ui():
                     column_config={"_rid": None, "source_document": st.column_config.SelectboxColumn(
                         "source_document", options=[d.name for d in docs])},
                     disabled=["source_page"])
+                child_frames = {}
+                for set_name, child_def in schema.children.items():        # one editor per child set (ADR 0016)
+                    st.markdown(f"##### {child_def.label}")
+                    child_frames[set_name] = st.data_editor(
+                        review_child_grid(ctx, ss.document_ids, mid, schema_name, set_name),
+                        use_container_width=True, num_rows="dynamic",
+                        key=f"editor_{mid}_{schema_name}_{set_name}_{version}",
+                        column_config={"_cid": None, "_rid": st.column_config.SelectboxColumn(
+                            "Record n.", options=list(df["_rid"]))},
+                        disabled=["source_document", "source_page"])
+                    st.caption("Ogni riga è una voce del record indicato in «Record n.». "
+                               "Le nuove righe devono indicare il record di appartenenza.")
                 try:
-                    save_review_grid(ctx, ss.document_ids, mid, schema_name, edited_df)
+                    save_review_grid(ctx, ss.document_ids, mid, schema_name, edited_df,
+                                     edited_children=child_frames or None)
                 except (ReviewRejected, AmbiguousDocumentNames) as exc:
                     st.warning(str(exc))
                 except StaleGrid as exc:
@@ -731,6 +744,10 @@ def render_ui():
                            "Le nuove righe devono indicare il documento di origine.")
             else:
                 st.dataframe(df.drop(columns=["_rid"]), use_container_width=True, hide_index=True)
+                for set_name, child_def in schema.children.items():
+                    st.markdown(f"##### {child_def.label}")
+                    st.dataframe(review_child_grid(ctx, ss.document_ids, mid, schema_name, set_name)
+                                 .drop(columns=["_rid", "_cid"]), use_container_width=True, hide_index=True)
                 st.caption("Griglia in sola lettura per il tuo ruolo.")
             fields = schema.ordered_field_names()
             field_labels = schema.all_labels()

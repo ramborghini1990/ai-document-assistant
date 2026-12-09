@@ -37,14 +37,104 @@ def make_record_deadline_id(module_id: str, schema_name: str, doc: str, record_k
     return str(uuid.uuid5(NAMESPACE_DEADLINE, key))
 
 
+def make_child_deadline_id(module_id: str, schema_name: str, doc: str, record_key: str, set_name: str,
+                           child_key: str, field_name: str, document_id: Optional[str] = None) -> str:
+    """
+    Stable deadline id of one child record (e.g. one permit condition), ADR 0016.
+    It depends on the parent `record_key`, the child set, the `child_key` (assigned once at extraction and never
+    reused) and the date field, never on a field value: correcting a condition's text, responsible person or date
+    in review keeps the id and the alert_log history. The 'ck' prefix (with `document_id`: 'ckd' and the upload id
+    instead of the display name `doc`) keeps this key space disjoint from the record and legacy ids.
+    """
+    if document_id:
+        key = f"ckd|{module_id}|{schema_name}|{document_id}|{record_key}|{set_name}|{child_key}|{field_name}"
+    else:
+        key = f"ck|{module_id}|{schema_name}|{doc}|{record_key}|{set_name}|{child_key}|{field_name}"
+    return str(uuid.uuid5(NAMESPACE_DEADLINE, key))
+
+
+_TRUSTED_STATUSES = ("EXTRACTED", "EDITED", "CALCULATED")
+
+
+def _iso_due_date(fdata: Any) -> Optional[str]:
+    """The ISO date of a field, only when its status is trusted and the value has the ISO length; else None."""
+    if not isinstance(fdata, dict) or fdata.get("status") not in _TRUSTED_STATUSES:
+        return None
+    iso_date = fdata.get("normalized_value")
+    return iso_date if isinstance(iso_date, str) and len(iso_date) == 10 else None
+
+
+def _label_text(fields: Dict[str, Any], label_fields: List[str], fallback: str) -> str:
+    """Descriptive title of a deadline built from its label fields (the fallback when none has a value)."""
+    parts = []
+    for lf in label_fields:
+        val = (fields.get(lf) or {}).get("normalized_value") or (fields.get(lf) or {}).get("raw_value")
+        if val:
+            parts.append(str(val))
+    return " — ".join(parts) if parts else fallback
+
+
+def _child_deadlines(schema: SchemaDef, module_id: str, rec: Dict[str, Any], src_doc: str, src_page: Any,
+                     doc_id: Optional[str]) -> List[Dict[str, Any]]:
+    """One deadline per alert date field of every child of the record. A child without a usable `child_key` is
+    skipped: a key is never guessed. A child's own page is used when valid, else the record's page."""
+    out: List[Dict[str, Any]] = []
+    raw_sets = rec.get("children")
+    if not schema.children or not isinstance(raw_sets, dict):
+        return out
+    record_key = rec.get("record_key")
+    for set_name, cdef in schema.children.items():
+        entries = raw_sets.get(set_name)
+        for child in entries if isinstance(entries, list) else []:
+            if not isinstance(child, dict):
+                continue
+            child_key = child.get("child_key")
+            cfields = child.get("fields")
+            if not isinstance(child_key, str) or not child_key.strip() or not isinstance(cfields, dict):
+                continue
+            page = child.get("source_page")
+            child_page = page if isinstance(page, int) and not isinstance(page, bool) and page > 0 else src_page
+            for fname, fdef in cdef.fields.items():
+                if not fdef.alert:
+                    continue
+                iso_date = _iso_due_date(cfields.get(fname))
+                if not iso_date:
+                    continue
+                desc_text = _label_text(cfields, fdef.alert.get("label_fields", []), f"{cdef.label}: {fdef.label}")
+                if record_key:
+                    d_id = make_child_deadline_id(module_id, schema.name, src_doc, str(record_key), set_name,
+                                                  child_key, fname, doc_id)
+                else:   # parent without a record_key (legacy, or a row added by hand): the child_key keeps siblings apart
+                    d_id = make_deadline_id(module_id, schema.name, src_doc, child_page,
+                                            f"{set_name}[{child_key}].{fname}", desc_text, doc_id)
+                deadline: Dict[str, Any] = {
+                    "id": d_id,
+                    "module_id": module_id,
+                    "schema_name": schema.name,
+                    "field_name": f"{set_name}.{fname}",
+                    "description": desc_text,
+                    "due_date": iso_date,
+                    "thresholds": fdef.alert.get("thresholds_days", [30, 15, 7]),
+                    "source_document": src_doc,
+                    "source_page": child_page,
+                    "child_set": set_name,
+                    "child_key": child_key,
+                }
+                if doc_id:
+                    deadline["source_document_id"] = doc_id
+                out.append(deadline)
+    return out
+
+
 def extract_deadlines_from_records(
     module_id: str,
     schema_name: str,
     records: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """
-    استخراج سررسیدهای قطعی از رکوردهای بازبینی‌شده.
-    تاریخ‌های نامعتبر یا گم‌شده نادیده گرفته می‌شوند.
+    Extract the firm deadlines of the reviewed records: one per alert date field of the record and one per alert
+    date field of each of its child records (ADR 0016). Invalid or missing dates are ignored; a deadline is never
+    derived from text such as "entro 90 giorni".
     """
     schema: SchemaDef = resolve_schema(schema_name, module_id)
     out = []
@@ -60,23 +150,12 @@ def extract_deadlines_from_records(
             if not fdef.alert:
                 continue
 
-            fdata = fields.get(fname, {})
-            # فقط رکوردهای تأییدشده با مقدار معتبر ISO استخراج می‌شوند
-            if fdata.get("status") not in ("EXTRACTED", "EDITED", "CALCULATED"):
+            # only reviewed/trusted values with a valid ISO date become deadlines
+            iso_date = _iso_due_date(fields.get(fname, {}))
+            if not iso_date:
                 continue
 
-            iso_date = fdata.get("normalized_value")
-            if not iso_date or not isinstance(iso_date, str) or len(iso_date) != 10:
-                continue
-
-            # استخراج عنوان توصیفی از label_fields
-            label_parts = []
-            for lf in fdef.alert.get("label_fields", []):
-                val = fields.get(lf, {}).get("normalized_value") or fields.get(lf, {}).get("raw_value")
-                if val:
-                    label_parts.append(str(val))
-
-            desc_text = " — ".join(label_parts) if label_parts else f"{schema.label}: {fdef.label}"
+            desc_text = _label_text(fields, fdef.alert.get("label_fields", []), f"{schema.label}: {fdef.label}")
             thresholds = fdef.alert.get("thresholds_days", [30, 15, 7])
 
             record_key = rec.get("record_key")
@@ -99,5 +178,7 @@ def extract_deadlines_from_records(
             if doc_id:
                 deadline["source_document_id"] = doc_id
             out.append(deadline)
+
+        out.extend(_child_deadlines(schema, module_id, rec, src_doc, src_page, doc_id))
 
     return out

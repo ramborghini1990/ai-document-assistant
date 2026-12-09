@@ -434,3 +434,60 @@ def test_the_chat_structured_context_shares_one_budget_across_schemas_and_never_
     assert len(whole.text) > 2000 and 0 < len(cut.text) <= 2000
     assert cut.guidelines == whole.guidelines
     assert build_chat_structured_context(payload, None, max_chars=100_000) == whole
+
+
+# ----------------------------------------------------------------------------- child records (ADR 0016)
+def _permit_record(kids, doc="a.pdf", page=1):
+    from child_support import fv
+    rec = {"source_document": doc, "source_page": page, "warnings": [],
+           "fields": {"numero_atto_protocollo": fv("104-2531"), "ente_rilascio": fv("Provincia")}}
+    if kids is not None:
+        rec["children"] = {"prescrizioni_con_scadenza": kids}
+    return rec
+
+
+@pytest.mark.offline
+def test_structured_context_lists_the_child_records_after_the_record_fields():
+    from app.extraction.registry import resolve_schema
+    from child_support import child
+    schema = resolve_schema("regulatory_authorization", "iso_14001")
+    kids = [child("c1", "Installare il misuratore", "2026-12-31", "entro il 31/12/2026", "Ing. Rossi"),
+            child("c2", "Inviare il piano", None, "entro 90 giorni dal rilascio", None)]
+    kids[1]["fields"]["scadenza"] = {"raw_value": "boh", "normalized_value": None, "status": "UNCERTAIN"}
+    kids[1]["fields"]["testo"]["status"] = "EDITED"
+    context = build_document_structured_context(schema, [_permit_record(kids)])
+    lines = context.splitlines()
+    assert "• N. Atto / Protocollo: 104-2531 (Stato: EXTRACTED)" in lines
+    at = lines.index("• Prescrizioni con scadenza:")
+    assert lines[at + 1] == ("  1. Prescrizione / Condizione: Installare il misuratore; "
+                             "Scadenza / Termine: entro il 31/12/2026; Data Scadenza: 2026-12-31; Responsabile: Ing. Rossi")
+    assert lines[at + 2] == ("  2. Prescrizione / Condizione: Inviare il piano (Stato: EDITED); "
+                             "Scadenza / Termine: entro 90 giorni dal rilascio; Data Scadenza: boh (Stato: UNCERTAIN)")
+
+
+@pytest.mark.offline
+def test_structured_context_skips_empty_children_and_a_legacy_record_has_none():
+    from app.extraction.registry import resolve_schema
+    from child_support import child
+    schema = resolve_schema("regulatory_authorization", "iso_14001")
+    empty = child("c1", None)
+    for rec in (_permit_record([]), _permit_record([empty]), _permit_record(None)):
+        assert "Prescrizioni con scadenza" not in build_document_structured_context(schema, [rec])
+
+
+@pytest.mark.offline
+def test_a_record_with_only_children_still_counts_and_a_budget_keeps_it_whole():
+    from app.config import RAG_STRUCTURED_MIN_CHARS
+    from app.extraction.registry import resolve_schema
+    from child_support import child
+    schema = resolve_schema("regulatory_authorization", "iso_14001")
+    only_kids = {"source_document": "a.pdf", "source_page": 1, "fields": {},
+                 "children": {"prescrizioni_con_scadenza": [child("c1", "Solo condizione", "2026-12-31")]}}
+    assert "Solo condizione" in build_document_structured_context(schema, [only_kids])
+    many = [_permit_record([child(f"c{i}", f"Condizione {i}", "2026-12-31", "31/12/2026") for i in range(1, 40)],
+                           doc=f"d{n}.pdf", page=n) for n in range(1, 4)]
+    one = len(build_document_structured_context(schema, many[:1]))
+    cut = build_document_structured_context(schema, many, max_chars=max(RAG_STRUCTURED_MIN_CHARS, int(one * 2.2) + 400))
+    assert "record non inclusi per limite di contesto" in cut
+    kept = cut.count("Condizione 39;")
+    assert 1 <= kept < 3 and cut.count("Condizione 1;") == kept                  # records are kept whole, never cut inside

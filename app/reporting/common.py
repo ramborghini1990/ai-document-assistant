@@ -3,7 +3,7 @@ Common reporting utilities, metadata resolvers, and backward-compatible column m
 Decouples word_exporter from excel_exporter and guarantees strict module scoping.
 """
 from typing import Any, Dict, List, Optional, Tuple
-from app.extraction.registry import ModuleDef, SchemaDef, get_module, load_registry, resolve_schema
+from app.extraction.registry import ChildDef, ModuleDef, SchemaDef, get_module, load_registry, resolve_schema
 
 GENERIC_REPORT = {
     "workbook_title": "REPORT DOCUMENT INTELLIGENCE",
@@ -28,6 +28,54 @@ def split_items(val: Any, sep: str = "\n") -> List[str]:
         for p in s.split(sep)
         if p.strip(" -•\t") and p.strip(" -•\t").lower() not in _EMPTY_TOKENS
     ]
+
+
+_NO_VALUE = {"raw_value": None, "normalized_value": None, "status": "MISSING"}
+
+
+def _legacy_child_rows(rec: Dict[str, Any], cdef: ChildDef) -> List[Dict[str, Any]]:
+    """Rows of a record stored before the child set existed: its conditions were one flat text field of the same name,
+    one per line, the parts of a line joined by the declared separator (`ChildDef.legacy_flat`). The parts go to the
+    declared fields as text; nothing else is parsed, so a deadline is never inferred from them."""
+    legacy = cdef.legacy_flat
+    fdata = (rec.get("fields") or {}).get(cdef.name)
+    if not legacy or not isinstance(fdata, dict):
+        return []
+    names = legacy["fields"]
+    rows: List[Dict[str, Any]] = []
+    for n, item in enumerate(split_items(cell_value(fdata)), start=1):
+        parts = item.split(legacy["separator"], len(names) - 1)
+        fields = {name: dict(_NO_VALUE) for name in cdef.fields}
+        for name, part in zip(names, parts):
+            text = part.strip()
+            if text and text.lower() not in _EMPTY_TOKENS:
+                fields[name] = {"raw_value": text, "normalized_value": text, "status": "EXTRACTED"}
+        rows.append({"child_key": f"legacy{n}", "source_page": rec.get("source_page"), "fields": fields,
+                     "warnings": []})
+    return rows
+
+
+def child_rows(rec: Dict[str, Any], cdef: ChildDef) -> List[Dict[str, Any]]:
+    """The child records of one child set of a record, in order, ready for an export (ADR 0016).
+
+    A record that has a `children` key is authoritative: the set is what it lists (possibly nothing), and the flat field
+    of the old format is never read. Only a record with no `children` key at all (stored before child sets existed) is
+    converted from its flat field. A malformed entry is skipped."""
+    children = rec.get("children")
+    if isinstance(children, dict):
+        kids = children.get(cdef.name)
+        if not isinstance(kids, list):
+            return []
+        return [k for k in kids if isinstance(k, dict) and isinstance(k.get("fields"), dict)]
+    return _legacy_child_rows(rec, cdef)
+
+
+def child_value_shown(fdata: Any) -> bool:
+    """True when a child field has something to print: a value (or the text as written) and not a MISSING status."""
+    if not isinstance(fdata, dict) or fdata.get("status") == "MISSING":
+        return False
+    v = cell_value(fdata)
+    return v is not None and str(v).strip().lower() not in _EMPTY_TOKENS
 
 
 def sheet_title_for(schema: Optional[SchemaDef], sname: str, fallback: str) -> str:

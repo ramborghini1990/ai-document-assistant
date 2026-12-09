@@ -122,6 +122,13 @@ def require_route(module_id: str, schema_name: str) -> None:
     _require_route(module_id, schema_name)
 
 
+def _has_edited_value(record: Record) -> bool:
+    """True when a reviewer edited any field of the record or of one of its child records (ADR 0016)."""
+    return (any(v.status is FieldStatus.EDITED for v in record.fields.values())
+            or any(v.status is FieldStatus.EDITED for kids in record.children.values() for k in kids
+                   for v in k.fields.values()))
+
+
 def _require_reviewer_for_edits(ctx: ServiceContext, targets: Sequence[Tuple[StoredDocument, str]]) -> None:
     """Refuse the whole request, before any model call or replacement, when a blank reviewer would have to discard
     EDITED values: the audit of those values needs a reviewer (checked once per request, never per document)."""
@@ -129,7 +136,7 @@ def _require_reviewer_for_edits(ctx: ServiceContext, targets: Sequence[Tuple[Sto
         return
     for doc, schema in targets:
         stored = ctx.repos.extractions.load_result(doc.document_id, schema, tenant_id=ctx.tenant_id)
-        if stored is not None and any(v.status is FieldStatus.EDITED for r in stored.records for v in r.fields.values()):
+        if stored is not None and any(_has_edited_value(r) for r in stored.records):
             raise ReviewRejected("Impossibile sostituire valori revisionati: revisore non identificato.")
 
 
@@ -152,6 +159,20 @@ def _discarded_edits(old: Optional[ExtractionResult], route: Route, new_records:
             edits.append(ReviewEdit(schema_name=schema, field_name=name, new_value=new_value or _ABSENT,
                                     old_value=value, module_id=module_id, record_key=record.record_key,
                                     source_page=record.source_page, reason=reason))
+        # the edited values of the child records are discarded with their record: same rule, matched by `child_key`
+        new_sets = replacement.children if replacement is not None else {}
+        for set_name, kids in record.children.items():
+            new_kids = {k.child_key: k for k in new_sets.get(set_name, ())}
+            for kid in kids:
+                new_kid = new_kids.get(kid.child_key)
+                for name, value in kid.fields.items():
+                    if value.status is not FieldStatus.EDITED:
+                        continue
+                    new_value = new_kid.fields.get(name) if new_kid is not None else None
+                    edits.append(ReviewEdit(
+                        schema_name=schema, field_name=f"{set_name}[{kid.child_key}].{name}",
+                        new_value=new_value or _ABSENT, old_value=value, module_id=module_id,
+                        record_key=record.record_key, source_page=kid.source_page, reason=reason))
     return edits
 
 

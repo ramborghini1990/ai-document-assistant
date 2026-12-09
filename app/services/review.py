@@ -16,7 +16,7 @@ import pandas as pd
 
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
 from app.extraction.registry import SchemaDef, resolve_schema
-from app.extraction.review import dataframe_to_records, records_to_dataframe
+from app.extraction.review import child_records_to_dataframe, dataframe_to_records, records_to_dataframe
 from app.services.context import ServiceContext
 from app.services.errors import ReviewRejected, StaleGrid
 from app.services.extraction import Snapshot, build_payload, load_records, read_results
@@ -27,6 +27,8 @@ from app.storage.protocols import ResultWrite, ReviewEdit, ReviewEvent, StoredDo
 
 ROW_ADDED = "row_added"
 ROW_DELETED = "row_deleted"
+CHILD_ADDED = "child_added"          # a child record (e.g. a permit condition) added by hand to an existing record
+CHILD_DELETED = "child_deleted"      # a child record removed from an existing record
 STALE_MESSAGE = "La griglia è cambiata dopo la lettura: ricarica i dati e ripeti le modifiche."
 _ABSENT = FieldValue(raw_value=None, normalized_value=None, status=FieldStatus.MISSING)
 
@@ -42,6 +44,21 @@ def review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id: str
     """The current records of one schema as the review grid (hidden `_rid`, document, page, then the schema fields)."""
     schema = _schema(module_id, schema_name)
     return records_to_dataframe(load_records(ctx, document_ids, module_id, schema_name), schema)
+
+
+def review_child_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
+                      set_name: str) -> pd.DataFrame:
+    """The child records of one child set as a review grid: hidden `_rid` (the position of the record in `review_grid`)
+    and `_cid` (the child's key), then the document, the child's page and the child fields (ADR 0016)."""
+    schema = _schema(module_id, schema_name)
+    _check_child_sets(schema, [set_name])
+    return child_records_to_dataframe(load_records(ctx, document_ids, module_id, schema_name), schema, set_name)
+
+
+def _check_child_sets(schema: SchemaDef, names: Sequence[str]) -> None:
+    for name in names:
+        if name not in schema.children:
+            raise ReviewRejected(f"Insieme di record figli sconosciuto: {schema.name}.{name}")
 
 
 def _text(cell: Any) -> str:
@@ -78,6 +95,46 @@ def _field_edits(schema: SchemaDef, module_id: str, original: Optional[Dict[str,
             schema_name=schema.name, field_name=name, new_value=cur, old_value=old, module_id=module_id,
             record_key=(original or new or {}).get("record_key") or None,
             source_page=(original or {}).get("source_page"), reason=reason))
+    if new is None:                                       # a deleted record also takes its legacy flat text with it
+        for set_name, cdef in schema.children.items():
+            legacy = _value(set_name, ((original or {}).get("fields") or {}).get(set_name)) if cdef.legacy_flat else None
+            if legacy is not None:
+                out.append(ReviewEdit(
+                    schema_name=schema.name, field_name=set_name, new_value=_ABSENT, old_value=legacy,
+                    module_id=module_id, record_key=(original or {}).get("record_key") or None,
+                    source_page=(original or {}).get("source_page"), reason=reason))
+    return out + _child_edits(schema, module_id, original, new, reason=reason)
+
+
+def _children_by_key(record: Optional[Dict[str, Any]], set_name: str) -> Dict[str, Dict[str, Any]]:
+    kids = ((record or {}).get("children") or {}).get(set_name) or []
+    return {k["child_key"]: k for k in kids}
+
+
+def _child_edits(schema: SchemaDef, module_id: str, original: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]],
+                 *, reason: Optional[str]) -> List[ReviewEdit]:
+    """Field edits of the child records of a record, one per field, named `<set>[<child_key>].<field>`. A child added
+    or removed is audited field by field whatever the values (reason `child_added` / `child_deleted`, or the reason of
+    the whole row when the record itself was added or deleted)."""
+    out: List[ReviewEdit] = []
+    for set_name, cdef in schema.children.items():
+        old_kids, new_kids = _children_by_key(original, set_name), _children_by_key(new, set_name)
+        for key in dict.fromkeys([*old_kids, *new_kids]):
+            old_kid, new_kid = old_kids.get(key), new_kids.get(key)
+            whole_row = old_kid is None or new_kid is None
+            row_reason = reason or (CHILD_ADDED if old_kid is None else CHILD_DELETED if new_kid is None else None)
+            for name in cdef.fields:
+                path = f"{set_name}[{key}].{name}"
+                old = _value(path, ((old_kid or {}).get("fields") or {}).get(name))
+                cur = _ABSENT if new_kid is None else (_value(path, (new_kid.get("fields") or {}).get(name)) or _ABSENT)
+                if old == cur:
+                    if not whole_row:
+                        continue
+                    old = None                                # "had no value row": still a change worth auditing
+                out.append(ReviewEdit(
+                    schema_name=schema.name, field_name=path, new_value=cur, old_value=old, module_id=module_id,
+                    record_key=(original or new or {}).get("record_key") or None,
+                    source_page=(old_kid or new_kid or {}).get("source_page"), reason=row_reason))
     return out
 
 
@@ -91,8 +148,14 @@ def _read(ctx: ServiceContext, document_ids: Sequence[str], module_id: str,
 
 
 def save_review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
-                     edited: pd.DataFrame) -> ReviewOutcome:
+                     edited: pd.DataFrame, *,
+                     edited_children: Optional[Mapping[str, pd.DataFrame]] = None) -> ReviewOutcome:
     """Persist the edited grid of one schema.
+
+    `edited_children` (optional, child set -> grid from `review_child_grid`) carries the edited child records (ADR 0016).
+    A child set that is not given keeps its stored children; a child row added by hand gets a fresh key, a child row
+    removed is removed, and each change is audited as `<set>[<child_key>].<field>`. A child row that points at no record
+    of the grid or names a child its record does not have raises `ReviewRejected`.
 
     - A row of the original grid keeps its document; its edited cells become EDITED and derived fields are recomputed.
     - A row added by hand must name one live document of the workspace in `source_document`; it gets that document's
@@ -102,12 +165,15 @@ def save_review_grid(ctx: ServiceContext, document_ids: Sequence[str], module_id
     stored records change while saving and `NotFound` when a document is removed meanwhile; nothing is written then.
     """
     schema = _schema(module_id, schema_name)
-    return _save_grid(ctx, schema, module_id, _read(ctx, document_ids, module_id, schema_name), edited)
+    if edited_children is not None:
+        _check_child_sets(schema, list(edited_children))
+    return _save_grid(ctx, schema, module_id, _read(ctx, document_ids, module_id, schema_name), edited,
+                      edited_children)
 
 
 def _save_grid(ctx: ServiceContext, schema: SchemaDef, module_id: str,
                read: Tuple[List[StoredDocument], Snapshot, List[Dict[str, Any]]],
-               edited: pd.DataFrame) -> ReviewOutcome:
+               edited: pd.DataFrame, edited_children: Optional[Mapping[str, pd.DataFrame]] = None) -> ReviewOutcome:
     docs, results, original = read
     schema_name = schema.name
     by_name = stored_ids_by_name(docs)
@@ -121,7 +187,10 @@ def _save_grid(ctx: ServiceContext, schema: SchemaDef, module_id: str,
             raise ReviewRejected(f"Riga {position + 1}: seleziona un documento attivo per la nuova riga.")
         pairing.append(index)
 
-    new_records = dataframe_to_records(edited, original, schema)
+    try:
+        new_records = dataframe_to_records(edited, original, schema, edited_children)
+    except ValueError as exc:
+        raise ReviewRejected(f"Righe dei record figli non valide: {exc}") from exc
     for row, record, index in zip(rows, new_records, pairing):
         if index is None:                                 # hand-added: the chosen document gives the identity
             name = _text(row.get("source_document"))
@@ -201,8 +270,54 @@ def grid_version(ctx: ServiceContext, document_ids: Sequence[str], module_id: st
     return _version(load_records(ctx, document_ids, module_id, schema_name))
 
 
+def review_child_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
+                      set_name: str) -> List[Dict[str, Any]]:
+    """`review_child_grid` as plain rows (column -> display text)."""
+    grid = review_child_grid(ctx, document_ids, module_id, schema_name, set_name)
+    return [{str(column): value for column, value in row.items()} for row in grid.to_dict(orient="records")]
+
+
+def review_child_grids(ctx: ServiceContext, document_ids: Sequence[str], module_id: str,
+                       schema_name: str) -> Dict[str, Dict[str, Any]]:
+    """Every child set of the schema as `{set: {"columns": [...], "rows": [...]}}` (plain rows, as `review_child_rows`).
+    The columns are always listed, so a client can add a row to a set that has none. `{}` for a flat schema."""
+    schema = _schema(module_id, schema_name)
+    records = load_records(ctx, document_ids, module_id, schema_name)
+    out: Dict[str, Dict[str, Any]] = {}
+    for set_name in schema.children:
+        grid = child_records_to_dataframe(records, schema, set_name)
+        out[set_name] = {"columns": [str(c) for c in grid.columns],
+                         "rows": [{str(column): value for column, value in row.items()}
+                                  for row in grid.to_dict(orient="records")]}
+    return out
+
+
+def _child_frames(schema: SchemaDef, edited_children: Optional[Mapping[str, Sequence[Mapping[str, Any]]]]
+                  ) -> Optional[Dict[str, pd.DataFrame]]:
+    """Child rows given as mappings -> child grids, with the same rules as the record rows: an unknown column is
+    rejected, and a row that names an existing child (`_cid`) must carry every column."""
+    if edited_children is None:
+        return None
+    _check_child_sets(schema, list(edited_children))
+    frames: Dict[str, pd.DataFrame] = {}
+    for set_name, rows in edited_children.items():
+        columns = [str(c) for c in child_records_to_dataframe([], schema, set_name).columns]
+        for position, row in enumerate(rows, start=1):
+            unknown = sorted(str(key) for key in row if key not in columns)
+            if unknown:
+                raise ReviewRejected(f"Riga {position} di {set_name}: colonne sconosciute: {', '.join(unknown)}")
+            if _text(row.get("_cid")):
+                missing = [c for c in columns if c not in row]
+                if missing:
+                    raise ReviewRejected(f"Riga {position} di {set_name}: colonne mancanti: {', '.join(missing)}")
+        frames[set_name] = pd.DataFrame([{c: row.get(c, "") for c in columns} for row in rows], columns=columns,
+                                        dtype="object")
+    return frames
+
+
 def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id: str, schema_name: str,
-                     rows: Sequence[Mapping[str, Any]], *, expected_version: Optional[str] = None) -> ReviewOutcome:
+                     rows: Sequence[Mapping[str, Any]], *, expected_version: Optional[str] = None,
+                     edited_children: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None) -> ReviewOutcome:
     """`save_review_grid` for rows given as mappings. Nothing is guessed: an unknown column is rejected, and a row
     that names an original (`_rid`) must carry every column, because a missing cell would silently blank the value.
     A row without `_rid` is a hand-added one: the cells it does not set are blank. Same rules and outcome as
@@ -211,8 +326,12 @@ def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id
     `expected_version` (from `grid_version`, taken when the caller read the grid): when given and different from the
     current one, raises `StaleGrid` before anything is written, because `_rid` is a position in the current records and
     would pair the edits with the wrong records. The version is checked against the same read the rows are paired
-    with, and the write is refused (`StaleGrid`) when the stored records changed after that read (ADR 0011)."""
+    with, and the write is refused (`StaleGrid`) when the stored records changed after that read (ADR 0011).
+
+    `edited_children` (child set -> rows from `review_child_rows`) carries the edited child records as in
+    `save_review_grid`; a child row with `_cid` must carry every column, a new one (no `_cid`) sets only what it needs."""
     schema = _schema(module_id, schema_name)
+    child_frames = _child_frames(schema, edited_children)
     read = _read(ctx, document_ids, module_id, schema_name)
     if expected_version is not None and expected_version != _version(read[2]):
         raise StaleGrid(STALE_MESSAGE)
@@ -226,7 +345,7 @@ def save_review_rows(ctx: ServiceContext, document_ids: Sequence[str], module_id
             if missing:
                 raise ReviewRejected(f"Riga {position}: colonne mancanti: {', '.join(missing)}")
     edited = pd.DataFrame([{c: row.get(c, "") for c in columns} for row in rows], columns=columns, dtype="object")
-    return _save_grid(ctx, schema, module_id, read, edited)
+    return _save_grid(ctx, schema, module_id, read, edited, child_frames)
 
 
 def list_audit_events(ctx: ServiceContext, document_id: str, *, schema_name: Optional[str] = None,

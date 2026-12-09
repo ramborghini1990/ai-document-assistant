@@ -232,21 +232,35 @@ class ReviewGridIn(ScopedRequest):
     schema_name: Name
 
 
+class ReviewChildGridOut(BaseModel):
+    """The grid of one child set (ADR 0016): `_rid` is the `_rid` of the record row it belongs to, `_cid` the child's key."""
+
+    columns: List[str]
+    rows: List[Dict[str, str]]
+
+
 class ReviewGridOut(BaseModel):
-    """`version` fingerprints the stored records the rows were built from; send it back unchanged on `PUT /v1/review`."""
+    """`version` fingerprints the stored records (children included) the rows were built from; send it back unchanged
+    on `PUT /v1/review`. `children` maps each child set of the schema to its grid; `{}` for a schema without any."""
 
     version: str
     columns: List[str]
     rows: List[Dict[str, str]]
+    children: Dict[str, ReviewChildGridOut] = Field(default_factory=dict)
 
 
 class ReviewSaveIn(ReviewGridIn):
     """Rows exactly as `ReviewGridOut` returned them (cells are display text), with its `version`. A row that carries
     `_rid` must carry every column; a row without `_rid` is a new one and names a workspace document in
-    `source_document`. A `version` that no longer matches the stored records is a 409 and nothing is written."""
+    `source_document`. A `version` that no longer matches the stored records is a 409 and nothing is written.
+
+    `children` (optional) maps a child set to its edited rows, as `ReviewGridOut.children` returned them: a row that
+    carries `_cid` must carry every column, a row without `_cid` is a new child of the record named by its `_rid`, and
+    a child whose row is missing is removed. A child set that is not listed keeps its stored children."""
 
     version: Name
     rows: List[Dict[str, Optional[str]]]
+    children: Optional[Dict[Name, List[Dict[str, Optional[str]]]]] = None
 
 
 class ReviewOutcomeOut(ResponseModel):

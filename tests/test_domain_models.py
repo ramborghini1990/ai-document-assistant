@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 import pandas as pd
 import pytest
 
-from app.domain.models import DocumentRef, ExtractionResult, FieldStatus, FieldValue, Record
+from app.domain.models import ChildRecord, DocumentRef, ExtractionResult, FieldStatus, FieldValue, Record
 from app.extraction import extractor
 from app.extraction.extractor import normalize_field
 from app.extraction.pipeline import collect_payload, merge_result, run_batch_extraction
@@ -339,6 +339,90 @@ def test_document_ref_rejects_unknown_key_and_malformed_parts():
     del broken["id"]
     with pytest.raises(ValueError, match="DocumentRef.id"):
         DocumentRef.from_dict("a.pdf", broken)
+
+
+# ----------------------------------------------------------------------------- child records (ADR 0016)
+def _child_dict(key: str = "c1", page: Any = 2) -> Dict[str, Any]:
+    return {"child_key": key, "source_page": page, "warnings": [], "fields": {
+        "testo": {"raw_value": "Invio piano", "normalized_value": "Invio piano", "status": "EXTRACTED"},
+        "scadenza": {"raw_value": "entro 90 giorni", "normalized_value": None, "status": "UNCERTAIN"}}}
+
+
+def _parent_dict(**extra: Any) -> Dict[str, Any]:
+    return {"source_document": "a.pdf", "source_page": 1, "record_key": "p1-r1", "warnings": [],
+            "fields": {"numero": {"raw_value": "1", "normalized_value": "1", "status": "EXTRACTED"}}, **extra}
+
+
+@pytest.mark.offline
+def test_record_without_children_round_trips_unchanged():
+    d = _parent_dict()
+    rec = Record.from_dict(d)
+    assert dict(rec.children) == {}
+    assert rec.to_dict() == d and "children" not in rec.to_dict()
+
+
+@pytest.mark.offline
+def test_record_with_children_round_trips_including_an_empty_set():
+    d = _parent_dict(children={"prescrizioni": [_child_dict("c1"), _child_dict("c3", None)], "altre": []})
+    rec = Record.from_dict(d)
+    assert [c.child_key for c in rec.children["prescrizioni"]] == ["c1", "c3"]
+    assert rec.children["prescrizioni"][0].fields["scadenza"].status is FieldStatus.UNCERTAIN
+    assert rec.children["prescrizioni"][1].source_page is None
+    assert rec.to_dict() == d
+    assert Record.from_dict(rec.to_dict()) == rec
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("bad, where", [
+    ({"prescrizioni": "x"}, "Record.children"),
+    ({"prescrizioni": {"c1": 1}}, "Record.children"),
+    ({"prescrizioni": ["x"]}, "ChildRecord"),
+    ({"prescrizioni": [{**_child_dict(), "surprise": 1}]}, "ChildRecord.surprise: unknown key"),
+    ({"prescrizioni": [{k: v for k, v in _child_dict().items() if k != "child_key"}]}, "ChildRecord.child_key: missing key"),
+    ({"prescrizioni": [{**_child_dict(), "child_key": 7}]}, "ChildRecord.child_key"),
+    ({"prescrizioni": [{**_child_dict(), "child_key": ""}]}, "ChildRecord.child_key"),
+    ({"prescrizioni": [_child_dict("c1"), _child_dict("c1")]}, "duplicate child_key"),
+    ({"": []}, "Record.children"),
+])
+def test_record_rejects_malformed_children(bad, where):
+    with pytest.raises(ValueError, match=where):
+        Record.from_dict(_parent_dict(children=bad))
+
+
+@pytest.mark.offline
+def test_child_rejects_unknown_status_and_non_mapping_fields():
+    bad_status = _child_dict()
+    bad_status["fields"]["testo"]["status"] = "GUESSED"
+    with pytest.raises(ValueError, match="unknown status"):
+        Record.from_dict(_parent_dict(children={"p": [bad_status]}))
+    with pytest.raises(ValueError, match="ChildRecord.fields"):
+        Record.from_dict(_parent_dict(children={"p": [{**_child_dict(), "fields": []}]}))
+
+
+@pytest.mark.offline
+def test_children_are_an_immutable_copy_of_their_source():
+    d = _parent_dict(children={"p": [_child_dict()]})
+    rec = Record.from_dict(d)
+    d["children"]["p"].append(_child_dict("c9"))
+    d["children"]["p"][0]["fields"]["testo"]["raw_value"] = "changed"
+    assert len(rec.children["p"]) == 1 and rec.children["p"][0].fields["testo"].raw_value == "Invio piano"
+    with pytest.raises(TypeError):
+        rec.children["new"] = ()                                    # type: ignore[index]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        rec.children["p"][0].child_key = "x"                        # type: ignore[misc]
+    assert isinstance(rec.children["p"], tuple)
+    out = rec.to_dict()
+    out["children"]["p"].clear()
+    assert len(rec.children["p"]) == 1                              # to_dict hands out copies
+
+
+@pytest.mark.offline
+def test_child_record_can_be_built_directly():
+    child = ChildRecord(child_key="c1", fields={"testo": FieldValue("x", "x", FieldStatus.EDITED)})
+    assert child.source_page is None and child.warnings == ()
+    assert child.to_dict() == {"child_key": "c1", "source_page": None,
+                               "fields": {"testo": {"raw_value": "x", "normalized_value": "x", "status": "EDITED"}},
+                               "warnings": []}
 
 
 # ----------------------------------------------------------------------------- characterization: real producers

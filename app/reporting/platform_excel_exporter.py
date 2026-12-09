@@ -29,7 +29,7 @@ from app.alerts.deadlines import extract_deadlines_from_records
 from app.extraction.registry import SchemaDef, get_module, resolve_schema
 from app.reporting.analytics import ConsumptionAnalysis, MONTH_FULL, analyze_payload, period_label
 from app.reporting.charts import render_monthly_chart
-from app.reporting.common import cell_value, column_plan, sheet_title_for
+from app.reporting.common import cell_value, child_rows, column_plan, sheet_title_for
 from app.reporting.expansion import expand_record, unit_key
 
 OK_STATUSES = ("EXTRACTED", "EDITED", "CALCULATED")
@@ -255,6 +255,60 @@ def _record_status(rec: Dict[str, Any]) -> str:
     return "Modificato" if "EDITED" in sts else "Estratto"
 
 
+# ----------------------------------------------------------------------------- child record sheets (ADR 0016)
+_SHEET_FORBIDDEN = "[]:*?/" + chr(92)
+
+
+def _child_status(kid: Dict[str, Any]) -> str:
+    sts = {f.get("status") for f in (kid.get("fields") or {}).values() if isinstance(f, dict)}
+    if kid.get("warnings") or "UNCERTAIN" in sts:
+        return "Da verificare"
+    return "Modificato" if "EDITED" in sts else "Estratto"
+
+
+def write_child_sheets(wb, schema: SchemaDef, records: List[Dict[str, Any]]) -> None:
+    """One sheet per child set of the schema that has at least one child record: a row per child (e.g. per permit
+    condition) with its document, its own page and every child field. A set with no child gets no sheet. Records
+    stored before the set existed are converted from their flat text by `child_rows`: text only, no date is inferred."""
+    border = _border()
+    data_font = _font(size=FONT_DATA)
+    calc_fill = PatternFill(start_color="E8F5E9", end_color="E8F5E9", fill_type="solid")
+    edit_fill = PatternFill(start_color="FFF3E0", end_color="FFF3E0", fill_type="solid")
+    unc_fill = PatternFill(start_color="FFF9C4", end_color="FFF9C4", fill_type="solid")
+    for cdef in schema.children.values():
+        rows = [(rec, kid) for rec in records for kid in child_rows(rec, cdef)]
+        if not rows:
+            continue
+        title = cdef.sheet_title or "".join(" " if c in _SHEET_FORBIDDEN else c for c in cdef.label)
+        ws = wb.create_sheet(_unique_title(wb, title))
+        ws.freeze_panes = "A2"
+        with_status = not schema.hide_status_column
+        _header(ws, ["Documento Fonte", "Pagina Fonte"] + [f.label for f in cdef.fields.values()]
+                + (["Stato"] if with_status else []))
+        for r_i, (rec, kid) in enumerate(rows, start=2):
+            page = kid.get("source_page") or rec.get("source_page") or "-"
+            _put(ws, r_i, 1, rec.get("source_document") or "-", data_font, border=border)
+            _put(ws, r_i, 2, f"Pagina {page}", _font(size=FONT_DATA, italic=True, color="555555"),
+                 Alignment(horizontal="center"), border)
+            c = 2
+            for name, fdef in cdef.fields.items():
+                c += 1
+                fd = kid["fields"].get(name) or {}
+                val = cell_value(fd)
+                if fdef.type == "date" and _to_date(val):
+                    val = _to_date(val)
+                st = fd.get("status")
+                fill = calc_fill if st == "CALCULATED" else edit_fill if st == "EDITED" else \
+                    unc_fill if st == "UNCERTAIN" else None
+                align = Alignment(horizontal="center") if fdef.type == "date" else Alignment(wrap_text=True, vertical="top")
+                _put(ws, r_i, c, val if val not in (None, "") else "-", data_font, align, border, fill)
+            if with_status:
+                _put(ws, r_i, c + 1, _child_status(kid), data_font, Alignment(horizontal="center"), border)
+        _autofilter(ws)
+        _autosize(ws)
+        _fit_row_heights(ws)
+
+
 # ----------------------------------------------------------------------------- consumption trend sheet
 TREND_SHEET = "Trend & Analisi Consumi"
 CHART_WIDTH_PX = 720
@@ -357,6 +411,19 @@ def write_trend_sheet(wb, analyses: List[ConsumptionAnalysis]) -> None:
 
 
 # ----------------------------------------------------------------------------- deadlines
+def _child_responsible(rec: Dict[str, Any], deadline: Dict[str, Any]) -> Optional[str]:
+    """The responsible person of the child record a deadline came from (None for a record-level deadline)."""
+    set_name, key = deadline.get("child_set"), deadline.get("child_key")
+    kids = (rec.get("children") or {}).get(set_name) if set_name and isinstance(rec.get("children"), dict) else None
+    for kid in kids if isinstance(kids, list) else []:
+        if isinstance(kid, dict) and kid.get("child_key") == key:
+            for k in RESPONSIBLE_KEYS:
+                text = _text((kid.get("fields") or {}).get(k))
+                if text:
+                    return text
+    return None
+
+
 def build_deadlines_from_payload(payload: Dict[str, Any], active_files: Optional[set] = None) -> List[Dict[str, Any]]:
     """
     Derive deadlines for ALL modules/schemas directly from the (reviewed) records.
@@ -377,7 +444,7 @@ def build_deadlines_from_payload(payload: Dict[str, Any], active_files: Optional
             if d["id"] in seen:
                 continue
             seen.add(d["id"])
-            d["responsabile"] = resp
+            d["responsabile"] = _child_responsible(rec, d) or resp      # a child's own responsible wins
             d["module_label"] = _mod_short(mid)
             out.append(d)
     return sorted(out, key=lambda x: x["due_date"])
@@ -432,6 +499,12 @@ def _doc_meta(entries: List[Tuple[str, str, Dict[str, Any]]]) -> Dict[str, Any]:
             d = _date_of(fields.get(n))
             if d:
                 due_dates.append(d)
+        for cdef in (schema.children.values() if schema else []):      # the dated child records count too
+            for kid in child_rows(rec, cdef):
+                for n, fdef in cdef.fields.items():
+                    d = _date_of((kid.get("fields") or {}).get(n)) if fdef.alert else None
+                    if d:
+                        due_dates.append(d)
 
         if any(isinstance(f, dict) and f.get("status") == "EDITED" for f in fields.values()):
             n_edit += 1
@@ -696,6 +769,8 @@ def create_platform_excel_report(
             _autofilter(ws)
             _autosize(ws)
             _fit_row_heights(ws)
+            if schema and schema.children:
+                write_child_sheets(wb, schema, records)
 
     if not any_analytic:
         ws_e = wb.create_sheet("Dati Estratti (Analitici)")

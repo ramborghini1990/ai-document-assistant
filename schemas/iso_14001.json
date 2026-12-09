@@ -175,8 +175,21 @@
         "operazioni_trattamento": {"type": "string", "label": "Operazioni di trattamento", "description": "Recovery/disposal operations authorized for each EER code (R13, R12, R4, D15...). ONE entry per EER code, one per line, in the form \"<EER code>: <operation codes>\" (e.g. \"16.01.03: R13\"), consolidated across all sections/tables. If the operations are not split by code, write them once without a code. null if absent."},
         "responsabili_tecnici_note": {"type": "string", "label": "Responsabile Tecnico / Variazioni", "description": "Nomine o cessazioni incarico"},
         "prescrizioni_rilevanti": {"type": "string", "label": "Prescrizioni / Condizioni Subordinanti", "description": "ONLY financial guarantees and conditions not covered by the two prescription fields below."},
-        "prescrizioni_con_scadenza": {"type": "string", "label": "Prescrizioni con scadenza", "description": "All conditions with an explicit deadline/date/period consolidated from the entire document (both main Determina and technical annexes such as Sezione 4). ONE item per line (single string, items separated by newline). Format: '<verbatim text> || <deadline as written>'. null if none."},
         "prescrizioni_tecnico_gestionali": {"type": "string", "label": "Prescrizioni tecnico-gestionali e discorsive", "description": "All continuous technical, safety and environmental conditions WITHOUT a specific deadline consolidated across all pages and annexes (e.g. all numbered items in Sezione 3). ONE item per line (single string, newline-separated), original order, verbatim/concise. null if none."}
+      },
+      "children": {
+        "prescrizioni_con_scadenza": {
+          "label": "Prescrizioni con scadenza",
+          "description": "Every individual condition of the authorization that carries an explicit deadline, date or period, consolidated from the ENTIRE document (main Determina and technical annexes such as Sezione 4). ONE entry per condition, in document order. Never merge two conditions into one entry and never split one condition into several.",
+          "sheet_title": "Prescrizioni con Scadenza",
+          "legacy_flat": {"separator": "||", "fields": ["testo", "scadenza_testo"]},
+          "fields": {
+            "testo": {"type": "string", "label": "Prescrizione / Condizione", "required": true, "description": "The text of this single condition, verbatim or concisely quoted."},
+            "scadenza_testo": {"type": "string", "label": "Scadenza / Termine", "description": "The deadline of this condition exactly as written in the document, relative terms included (e.g. 'entro 90 giorni dalla notifica', 'entro il 31/12/2026', 'annuale'). null if none is printed."},
+            "scadenza": {"type": "date", "label": "Data Scadenza", "description": "ONLY an explicit calendar date printed in the document for this condition (e.g. 31/12/2026), copied exactly as written. If the deadline is a period or is relative to another event (e.g. 'entro 90 giorni dal rilascio'), return null: NEVER compute, convert or guess a date.", "alert": {"thresholds_days": [60, 30, 15], "label_fields": ["testo", "responsabile"]}},
+            "responsabile": {"type": "string", "label": "Responsabile", "description": "Person, role or body responsible for this condition, exactly as named in the document. null if not stated."}
+          }
+        }
       }
     }
   }

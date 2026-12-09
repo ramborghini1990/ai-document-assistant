@@ -85,9 +85,11 @@ def test_platform_excel_regulatory_authorization_expands_one_row_per_eer_code():
     assert rows[0][j] == rows[1][j] == "104-2531"           # document-level columns repeated on every row
     assert rows[0][0] == rows[1][0] == "104-2531_2023.pdf"
 
-    col_psc = headers.index("Prescrizioni con scadenza") + 1
-    assert ws.cell(row=2, column=col_psc).alignment.wrap_text is True
-    assert ws.cell(row=2, column=col_psc).alignment.vertical == "top"
+    # the flat blob column is gone (ADR 0016): a legacy flat value in a stored record is not a column any more
+    assert "Prescrizioni con scadenza" not in headers
+    col_long = headers.index("Prescrizioni tecnico-gestionali e discorsive") + 1
+    assert ws.cell(row=2, column=col_long).alignment.wrap_text is True
+    assert ws.cell(row=2, column=col_long).alignment.vertical == "top"
 
 
 @pytest.mark.offline

@@ -4,7 +4,9 @@ Domain models: frozen, typed mirrors of the dictionaries the platform already pa
 Prep Step 2 of ADR 0001. Nothing imports this module yet; it only has to round-trip today's shapes:
 
     FieldValue        {raw_value, normalized_value, status}
-    Record            {source_document, source_page, [source_document_id], [record_key], fields, warnings}
+    Record            {source_document, source_page, [source_document_id], [record_key], fields, warnings,
+                       [children]}
+    ChildRecord       {child_key, source_page, fields, warnings}: one line item of a record (ADR 0016)
     ExtractionResult  {schema, module_id, records, total_records, [errors], [processed_documents]}
     DocumentRef       the `st.session_state.indexed_documents[name]` entry {id, chunks, pages, status}
 
@@ -12,15 +14,15 @@ Rules (CLAUDE.md §5 and app/extraction/CLAUDE.md):
 - Pure stdlib. No Streamlit, FastAPI, model SDK or `app.*` import: this layer sits below services.
 - `from_dict` is strict and never guesses: an unknown status, unknown key, missing key or wrong type
   raises `ValueError` naming `Class.key`. Nothing is coerced ("3" is not 3).
-- Keys that some producers omit (`record_key`, `source_document_id`, `errors`, `processed_documents`,
-  `tenant_id`) are `None` here and omitted again by `to_dict()`, so a dict round-trips unchanged.
+- Keys that some producers omit (`record_key`, `source_document_id`, `children`, `errors`,
+  `processed_documents`, `tenant_id`) are `None` here and omitted again by `to_dict()`, so a dict round-trips unchanged.
 - `total_records` is derived from `len(records)` on write and never trusted on read.
 - The models check structure only. Semantic rules (a derivation never overwrites EXTRACTED/EDITED, an
   ambiguous value is UNCERTAIN) stay in the extraction code.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple, Union
@@ -128,6 +130,74 @@ class FieldValue:
                    _scalar("FieldValue", "normalized_value", d["normalized_value"]), parsed)
 
 
+# ----------------------------------------------------------------------------- ChildRecord
+def _fields_map(owner: str, raw_fields: object) -> Dict[str, FieldValue]:
+    if not isinstance(raw_fields, Mapping):
+        raise ValueError(f"{owner}.fields: expected a mapping, got {type(raw_fields).__name__}")
+    fields: Dict[str, FieldValue] = {}
+    for name, fdata in raw_fields.items():
+        _str(owner, "fields", name)
+        try:
+            fields[name] = FieldValue.from_dict(fdata)
+        except ValueError as e:
+            raise ValueError(f"{owner}.fields[{name!r}]: {e}") from None
+    return fields
+
+
+@dataclass(frozen=True)
+class ChildRecord:
+    """One line item of a record (e.g. one permit condition with its own due date). `child_key` is assigned once at
+    extraction and never reused inside its record, so deadlines and review audit keep their identity through edits."""
+
+    child_key: str
+    fields: Mapping[str, FieldValue]
+    source_page: Optional[int] = None
+    warnings: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+        object.__setattr__(self, "warnings", tuple(self.warnings))
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"child_key": self.child_key, "source_page": self.source_page,
+                "fields": {name: fv.to_dict() for name, fv in self.fields.items()},
+                "warnings": list(self.warnings)}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ChildRecord:
+        d = _check_keys("ChildRecord", data, ("child_key", "source_page", "fields", "warnings"))
+        key = _str("ChildRecord", "child_key", d["child_key"])
+        if not key.strip():
+            raise ValueError("ChildRecord.child_key: must not be blank")
+        return cls(
+            child_key=key,
+            fields=_fields_map("ChildRecord", d["fields"]),
+            source_page=_opt_int("ChildRecord", "source_page", d["source_page"]),
+            warnings=_str_tuple("ChildRecord", "warnings", d["warnings"]),
+        )
+
+
+def _children_map(raw: object) -> Dict[str, Tuple[ChildRecord, ...]]:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"Record.children: expected a mapping, got {type(raw).__name__}")
+    out: Dict[str, Tuple[ChildRecord, ...]] = {}
+    for set_name, items in raw.items():
+        _str("Record", "children", set_name)
+        if not set_name.strip():
+            raise ValueError("Record.children: a child set name must not be blank")
+        parsed: List[ChildRecord] = []
+        for i, item in enumerate(_seq("Record", f"children[{set_name!r}]", items)):
+            try:
+                parsed.append(ChildRecord.from_dict(item))
+            except ValueError as e:
+                raise ValueError(f"Record.children[{set_name!r}][{i}]: {e}") from None
+        keys = [c.child_key for c in parsed]
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"Record.children[{set_name!r}]: duplicate child_key")
+        out[set_name] = tuple(parsed)
+    return out
+
+
 # ----------------------------------------------------------------------------- Record
 @dataclass(frozen=True)
 class Record:
@@ -137,11 +207,15 @@ class Record:
     warnings: Tuple[str, ...] = ()
     record_key: Optional[str] = None
     source_document_id: Optional[str] = None    # identity of the upload; `source_document` is display only
+    #: child sets by name (ADR 0016). Empty for flat schemas and for records stored before child sets existed;
+    #: a set that was extracted but found nothing is present with an empty tuple.
+    children: Mapping[str, Tuple[ChildRecord, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # frozen is shallow: copy the containers so neither the caller nor the output can alias them
         object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
         object.__setattr__(self, "warnings", tuple(self.warnings))
+        object.__setattr__(self, "children", MappingProxyType({n: tuple(c) for n, c in self.children.items()}))
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"source_document": self.source_document, "source_page": self.source_page}
@@ -151,22 +225,15 @@ class Record:
             out["record_key"] = self.record_key
         out["fields"] = {name: fv.to_dict() for name, fv in self.fields.items()}
         out["warnings"] = list(self.warnings)
+        if self.children:
+            out["children"] = {name: [c.to_dict() for c in items] for name, items in self.children.items()}
         return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Record:
         d = _check_keys("Record", data, ("source_document", "source_page", "fields", "warnings"),
-                        ("record_key", "source_document_id"))
-        raw_fields = d["fields"]
-        if not isinstance(raw_fields, Mapping):
-            raise ValueError(f"Record.fields: expected a mapping, got {type(raw_fields).__name__}")
-        fields: Dict[str, FieldValue] = {}
-        for name, fdata in raw_fields.items():
-            _str("Record", "fields", name)
-            try:
-                fields[name] = FieldValue.from_dict(fdata)
-            except ValueError as e:
-                raise ValueError(f"Record.fields[{name!r}]: {e}") from None
+                        ("record_key", "source_document_id", "children"))
+        fields = _fields_map("Record", d["fields"])
         return cls(
             source_document=_str("Record", "source_document", d["source_document"]),
             source_page=_opt_int("Record", "source_page", d["source_page"]),
@@ -174,6 +241,7 @@ class Record:
             warnings=_str_tuple("Record", "warnings", d["warnings"]),
             record_key=_opt_str("Record", "record_key", d.get("record_key")),
             source_document_id=_opt_str("Record", "source_document_id", d.get("source_document_id")),
+            children=_children_map(d["children"]) if "children" in d else {},
         )
 
 

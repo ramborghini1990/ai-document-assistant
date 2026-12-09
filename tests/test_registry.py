@@ -333,3 +333,155 @@ def test_chat_guidelines_schema_validation():
     # Training schemas declare their domain wording in JSON, not in the generic prompt
     for mid, sname in (("hr_training", "training_certificate"), ("iso_14001", "personnel_training")):
         assert any("senza scadenza" in g for g in resolve_schema(sname, mid).chat_guidelines)
+
+
+# ----------------------------------------------------------------------------- hierarchical child schemas (ADR 0016)
+def _child(**over):
+    base = {
+        "label": "Prescrizioni",
+        "description": "Conditions with their own deadline.",
+        "sheet_title": "Prescrizioni",
+        "fields": {
+            "testo": {"type": "string", "label": "Testo", "required": True},
+            "responsabile": {"type": "string", "label": "Responsabile"},
+            "scadenza": {"type": "date", "label": "Scadenza",
+                         "alert": {"thresholds_days": [30, 7], "label_fields": ["testo", "responsabile"]}},
+        },
+    }
+    base.update(over)
+    return base
+
+
+def _with_children(children, **extra):
+    return {"fields": {"numero": {"type": "string", "label": "Numero"}}, "children": children, **extra}
+
+
+@pytest.mark.offline
+def test_children_valid_schema_parses():
+    parsed = _parse_schema("m", "s", _with_children({"prescrizioni": _child()}), "t.json")
+    child = parsed.children["prescrizioni"]
+    assert list(child.fields) == ["testo", "responsabile", "scadenza"]
+    assert child.required == ["testo"]
+    assert child.sheet_title == "Prescrizioni"
+    assert child.fields["scadenza"].alert["thresholds_days"] == [30, 7]
+    assert "prescrizioni" not in parsed.fields and "prescrizioni" not in parsed.ordered_field_names()
+
+
+@pytest.mark.offline
+def test_flat_schemas_have_no_children():
+    assert _parse_schema("m", "s", {"fields": {"a": {"type": "string"}}}, "t.json").children == {}
+    for module in list_modules():
+        for schema in module.schemas.values():
+            if schema.name != "regulatory_authorization":
+                assert schema.children == {}, schema.name
+
+
+@pytest.mark.offline
+def test_children_name_clashing_with_field_rejected():
+    with pytest.raises(ValueError, match=r"t\.json: s\.children\.numero: name clashes with a field"):
+        _parse_schema("m", "s", _with_children({"numero": _child()}), "t.json")
+
+
+@pytest.mark.offline
+def test_children_must_be_a_mapping_of_mappings():
+    for bad in (["x"], "x", {"p": "x"}, {"p": ["x"]}):
+        with pytest.raises(ValueError, match=r"t\.json: s\.children"):
+            _parse_schema("m", "s", _with_children(bad), "t.json")
+
+
+@pytest.mark.offline
+def test_children_empty_fields_rejected():
+    for fields in ({}, None):
+        with pytest.raises(ValueError, match=r"t\.json: s\.children\.p: has no fields"):
+            _parse_schema("m", "s", _with_children({"p": _child(fields=fields)}), "t.json")
+
+
+@pytest.mark.offline
+def test_children_invalid_field_type_rejected():
+    bad = _child(fields={"testo": {"type": "blob", "label": "T"}})
+    with pytest.raises(ValueError, match=r"t\.json: s\.children\.p\.testo: invalid type 'blob'"):
+        _parse_schema("m", "s", _with_children({"p": bad}), "t.json")
+
+
+@pytest.mark.offline
+def test_children_alert_on_non_date_rejected():
+    bad = _child(fields={"testo": {"type": "string", "label": "T",
+                                   "alert": {"thresholds_days": [30], "label_fields": []}}})
+    with pytest.raises(ValueError, match=r"t\.json: s\.children\.p\.testo: alert requires date type"):
+        _parse_schema("m", "s", _with_children({"p": bad}), "t.json")
+
+
+@pytest.mark.offline
+def test_children_unknown_label_field_rejected():
+    fields = _child()["fields"]
+    fields["scadenza"]["alert"]["label_fields"] = ["numero"]     # a PARENT field: not visible to the child
+    with pytest.raises(ValueError, match=r"t\.json: s\.children\.p\.scadenza: unknown label_field 'numero'"):
+        _parse_schema("m", "s", _with_children({"p": _child(fields=fields)}), "t.json")
+
+
+@pytest.mark.offline
+def test_children_computed_or_derived_or_unknown_key_rejected():
+    for key in ("computed", "derived_dates", "layout", "surprise"):
+        with pytest.raises(ValueError, match=rf"t\.json: s\.children\.p\.{key}: not supported"):
+            _parse_schema("m", "s", _with_children({"p": _child(**{key: {}})}), "t.json")
+
+
+@pytest.mark.offline
+def test_children_bad_sheet_title_rejected():
+    for title in ("x" * 32, "a/b", "", 7):
+        with pytest.raises(ValueError, match=r"t\.json: s\.children\.p\.sheet_title"):
+            _parse_schema("m", "s", _with_children({"p": _child(sheet_title=title)}), "t.json")
+
+
+@pytest.mark.offline
+def test_word_section_may_name_a_child_set_but_only_as_table():
+    ok = _with_children({"p": _child()}, layout={"word_sections": [{"title": "P", "field": "p", "style": "table"}]})
+    assert _parse_schema("m", "s", ok, "t.json").word_sections[0]["field"] == "p"
+    bad = _with_children({"p": _child()}, layout={"word_sections": [{"title": "P", "field": "p", "style": "list"}]})
+    with pytest.raises(ValueError, match="word_sections invalid"):
+        _parse_schema("m", "s", bad, "t.json")
+
+
+@pytest.mark.offline
+def test_word_section_unknown_field_or_child_still_rejected():
+    raw = _with_children({"p": _child()}, layout={"word_sections": [{"title": "X", "field": "nope", "style": "table"}]})
+    with pytest.raises(ValueError, match="word_sections invalid"):
+        _parse_schema("m", "s", raw, "t.json")
+
+
+
+@pytest.mark.offline
+def test_iso_14001_declares_prescrizioni_children():
+    reload_registry()
+    schema = resolve_schema("regulatory_authorization", "iso_14001")
+    assert "prescrizioni_con_scadenza" not in schema.fields          # the flat blob is gone (ADR 0016)
+    child = schema.children["prescrizioni_con_scadenza"]
+    assert list(child.fields) == ["testo", "scadenza_testo", "scadenza", "responsabile"]
+    assert child.required == ["testo"]
+    assert child.fields["scadenza"].type == "date" and child.fields["scadenza_testo"].type == "string"
+    assert child.fields["scadenza"].alert["label_fields"] == ["testo", "responsabile"]
+    assert any(s["field"] == "prescrizioni_con_scadenza" and s["style"] == "table" for s in schema.word_sections)
+
+
+@pytest.mark.offline
+def test_children_legacy_flat_declaration_parses():
+    legacy = {"separator": "||", "fields": ["testo", "scadenza"]}
+    parsed = _parse_schema("m", "s", _with_children({"p": _child(legacy_flat=legacy)}), "t.json")
+    assert parsed.children["p"].legacy_flat == {"separator": "||", "fields": ["testo", "scadenza"]}
+    assert _parse_schema("m", "s", _with_children({"p": _child()}), "t.json").children["p"].legacy_flat is None
+
+
+@pytest.mark.offline
+def test_children_legacy_flat_rejections_name_the_key():
+    for bad in ("x", [], {}, {"separator": "", "fields": ["testo"]}, {"separator": 1, "fields": ["testo"]},
+                {"separator": "||"}, {"separator": "||", "fields": []}, {"separator": "||", "fields": "testo"},
+                {"separator": "||", "fields": ["nope"]}, {"separator": "||", "fields": ["testo", "testo"]},
+                {"separator": "||", "fields": ["testo"], "surprise": 1}):
+        with pytest.raises(ValueError, match=r"t\.json: s\.children\.p\.legacy_flat"):
+            _parse_schema("m", "s", _with_children({"p": _child(legacy_flat=bad)}), "t.json")
+
+
+@pytest.mark.offline
+def test_iso_14001_declares_the_legacy_flat_format_of_prescrizioni():
+    child = resolve_schema("regulatory_authorization", "iso_14001").children["prescrizioni_con_scadenza"]
+    assert child.legacy_flat == {"separator": "||", "fields": ["testo", "scadenza_testo"]}
