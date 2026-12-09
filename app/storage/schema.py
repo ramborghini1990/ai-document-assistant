@@ -28,7 +28,8 @@ What it does:
 - creates `alert_recipients` (unique per tenant; an older table is rebuilt and its rows go to the default tenant) and
   `alert_log`; an older log gets a nullable `tenant_id`, each row taking its deadline's tenant (the default tenant when
   the deadline is gone), and `sent` becomes unique per tenant;
-- creates `alert_outbox`, one delivery row per alert and recipient (ADR 0012).
+- creates `alert_outbox`, one delivery row per alert and recipient (ADR 0012);
+- creates `kpi_snapshots`, one row of deadline figures per tenant and month (ADR 0014).
 
 The legacy `users` table gets no tenant column (ADR 0007).
 """
@@ -144,7 +145,20 @@ CREATE TABLE IF NOT EXISTS alert_outbox (
 )
 """
 
-_DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL, _OUTBOX_DDL)) + """;
+_KPI_DDL = """
+CREATE TABLE IF NOT EXISTS kpi_snapshots (
+  tenant_id TEXT NOT NULL,
+  month TEXT NOT NULL,
+  taken_on TEXT NOT NULL,
+  active_count INTEGER NOT NULL,
+  overdue_count INTEGER NOT NULL,
+  due_soon_count INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, month)
+)
+"""
+
+_DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL, _OUTBOX_DDL,
+                 _KPI_DDL)) + """;
 
 CREATE TABLE IF NOT EXISTS extraction_results (
   tenant_id TEXT NOT NULL,

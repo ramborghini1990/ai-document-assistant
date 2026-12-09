@@ -15,6 +15,7 @@ from app.alerts.dispatcher import DispatchReadiness, check_dispatch_readiness, d
 from app.alerts.notifiers import SmtpEmailNotifier, TwilioSmsNotifier
 from app.domain.alerts import AlertKey, DeliveryState, OutboxClaim
 from app.services.context import ServiceContext
+from app.services.dashboard import capture_kpi_snapshot
 from app.services.errors import DispatchBlocked, InvalidRecipient
 from app.services.results import ChannelStatus, DispatchResult, TenantDispatch
 
@@ -126,21 +127,28 @@ def skipped_deadline_count(ctx: ServiceContext) -> int:
     return ctx.repos.deadlines.count_active_other_tenants(tenant_id=ctx.tenant_id)
 
 
-def scheduled_dispatch(ctx: ServiceContext, *, dry_run: bool) -> Dict[str, int]:
-    """The daily unattended run of one tenant: no readiness gate, so "nothing to send" is a normal result."""
+def scheduled_dispatch(ctx: ServiceContext, *, dry_run: bool, record_kpis: bool = True) -> Dict[str, int]:
+    """The daily unattended run of one tenant: no readiness gate, so "nothing to send" is a normal result. A real run
+    also saves the tenant's KPI snapshot (ADR 0014); `record_kpis=False` is for a run whose `today` is not the real
+    date."""
+    if record_kpis and not dry_run:
+        capture_kpi_snapshot(ctx)
     return dispatch_alerts(today=ctx.today(), dry_run=dry_run, deadlines=_active_deadlines(ctx),
                            recipients=list_recipients(ctx), ledger=_TenantLedger(ctx))
 
 
-def dispatch_all_tenants(ctx: ServiceContext, *, dry_run: bool) -> Tuple[TenantDispatch, ...]:
+def dispatch_all_tenants(ctx: ServiceContext, *, dry_run: bool,
+                         record_kpis: bool = True) -> Tuple[TenantDispatch, ...]:
     """`scheduled_dispatch` for every tenant with an active deadline, each with its own deadlines, recipients and
-    deliveries (ADR 0012). `ctx.tenant_id` is ignored. A tenant whose run raises is reported and the others still run."""
+    deliveries (ADR 0012). `ctx.tenant_id` is ignored. A tenant whose run raises is reported and the others still run.
+    `record_kpis` is passed to each run."""
     if ctx.tenants is None:
         raise RuntimeError("this context has no tenant directory: build it with build_default_context()")
     outcomes: List[TenantDispatch] = []
     for tenant in ctx.tenants.tenants_with_active_deadlines():
         try:
-            stats = scheduled_dispatch(dataclasses.replace(ctx, tenant_id=tenant), dry_run=dry_run)
+            stats = scheduled_dispatch(dataclasses.replace(ctx, tenant_id=tenant), dry_run=dry_run,
+                                       record_kpis=record_kpis)
         except Exception:  # noqa: BLE001 - one tenant's store or data must not silence the others
             logger.exception("tenant_dispatch_failed tenant=%s", tenant)
             outcomes.append(TenantDispatch(tenant, {}, failed=True))

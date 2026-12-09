@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Optional, Union
+from typing import List, Optional, Union
 
 from app.auth.verifier import (JwksKeySource, KeySource, KeysUnavailable, StaticKeySource, TokenRejected,
                                TokenVerifier)
-from app.config import get_auth_mode, get_database_url, get_jwt_settings
+from app.config import get_auth_mode, get_database_url, get_jwt_settings, get_ui_id_token_audience
 from app.domain.auth import (REVIEWER_PATTERN, TENANT_PATTERN, ClaimMapping, ClaimsRejected, Permission, Principal,
                              Role, principal_from_claims)
 from app.services.errors import AccessDenied, AuthenticationFailed, AuthUnavailable
@@ -20,7 +20,8 @@ from app.services.errors import AccessDenied, AuthenticationFailed, AuthUnavaila
 logger = logging.getLogger(__name__)
 
 __all__ = ["REVIEWER_PATTERN", "TENANT_PATTERN", "Authenticator", "HeaderAuthenticator", "Permission", "Principal",
-           "TokenAuthenticator", "build_authenticator", "require_permission"]
+           "Role", "TokenAuthenticator", "UiAuthenticator", "build_authenticator", "build_ui_authenticator",
+           "require_permission"]
 
 
 @dataclass(frozen=True)
@@ -59,15 +60,28 @@ class TokenAuthenticator:
 Authenticator = Union[HeaderAuthenticator, TokenAuthenticator]
 
 
-def build_authenticator() -> Authenticator:
-    """Raises `ValueError` for missing, contradictory or unusable settings: the API must not start half-configured.
-    Header mode is refused when `DATABASE_URL` is set. Building contacts no server."""
-    if get_auth_mode() == "headers":
-        if get_database_url() is not None:
-            raise ValueError("AUTH_MODE=headers is refused when DATABASE_URL is set: a PostgreSQL deployment needs "
-                             "AUTH_MODE=jwt.")
-        logger.warning("auth_header_mode: identity headers are trusted without verification; keep the API on localhost")
-        return HeaderAuthenticator()
+@dataclass(frozen=True)
+class UiAuthenticator:
+    """`AUTH_MODE=jwt` in the web UI (ADR 0013). `access` is the API's verification; `id_token` exists only with
+    `AUTH_UI_ID_TOKEN_AUDIENCE`, for a provider whose access tokens are opaque."""
+
+    access: TokenAuthenticator
+    id_token: Optional[TokenAuthenticator] = None
+
+    def from_pasted(self, token: Optional[str]) -> Principal:
+        """A token typed into the sign-in form: an access token, exactly as the API would accept it."""
+        return self.access.principal(token)
+
+    def from_provider(self, access_token: Optional[str], id_token: Optional[str]) -> Principal:
+        """The tokens of an OIDC sign-in. The ID token is read only when the access token is not a JWT at all: a JWT
+        that is expired, foreign or without usable claims is refused, never replaced."""
+        if self.id_token is None or (access_token is not None and access_token.count(".") == 2):
+            return self.access.principal(access_token)
+        return self.id_token.principal(id_token)
+
+
+def _token_authenticators(*audiences: Optional[str]) -> List[TokenAuthenticator]:
+    """One authenticator per audience (`None` = `AUTH_AUDIENCE`), sharing the keys, so one JWKS cache."""
     settings = get_jwt_settings()
     claims = ClaimMapping(tenant_claim=settings.tenant_claim, static_tenant_id=settings.static_tenant_id,
                           user_claim=settings.user_claim, role_claim=settings.role_claim)
@@ -77,9 +91,34 @@ def build_authenticator() -> Authenticator:
     else:
         assert settings.jwks_url is not None                       # get_jwt_settings: exactly one of the two
         keys = JwksKeySource(settings.jwks_url)
-    verifier = TokenVerifier(keys, issuer=settings.issuer, audience=settings.audience,
-                             algorithms=settings.algorithms, leeway_seconds=settings.leeway_seconds)
-    return TokenAuthenticator(verifier, claims)
+    return [TokenAuthenticator(TokenVerifier(
+        keys, issuer=settings.issuer, audience=settings.audience if audience is None else audience,
+        algorithms=settings.algorithms, leeway_seconds=settings.leeway_seconds), claims) for audience in audiences]
+
+
+def build_authenticator() -> Authenticator:
+    """Raises `ValueError` for missing, contradictory or unusable settings: no process starts half-configured.
+    Header mode is refused when `DATABASE_URL` is set. Building contacts no server."""
+    if get_auth_mode() == "headers":
+        if get_database_url() is not None:
+            raise ValueError("AUTH_MODE=headers is refused when DATABASE_URL is set: a PostgreSQL deployment needs "
+                             "AUTH_MODE=jwt.")
+        logger.warning("auth_header_mode: identities are trusted without verification; keep this process on localhost")
+        return HeaderAuthenticator()
+    return _token_authenticators(None)[0]
+
+
+def build_ui_authenticator() -> Union[HeaderAuthenticator, UiAuthenticator]:
+    """`build_authenticator` for the web UI, with the optional ID token audience. Same errors."""
+    if get_auth_mode() == "headers":
+        header = build_authenticator()
+        assert isinstance(header, HeaderAuthenticator)
+        return header
+    id_audience = get_ui_id_token_audience()
+    if id_audience is None:
+        return UiAuthenticator(_token_authenticators(None)[0])
+    access, by_id_token = _token_authenticators(None, id_audience)
+    return UiAuthenticator(access, by_id_token)
 
 
 def require_permission(principal: Principal, permission: Permission) -> None:

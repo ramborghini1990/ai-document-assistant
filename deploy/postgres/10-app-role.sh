@@ -30,7 +30,7 @@ SELECT format('ALTER TABLE public.%I OWNER TO %I', tablename, :'app_user') FROM 
  WHERE schemaname = 'public' AND tableowner <> :'app_user' AND tablename IN (
    'users', 'documents', 'document_pages', 'extraction_results', 'extraction_records', 'review_events', 'deadlines',
    'jobs', 'company_profile', 'conversations', 'messages', 'alert_recipients', 'alert_log', 'alert_outbox',
-   'document_chunks')
+   'kpi_snapshots', 'document_chunks')
 \gexec
 SELECT format('ALTER FUNCTION public.%I() OWNER TO %I', proname, :'app_user') FROM pg_proc
  WHERE pronamespace = 'public'::regnamespace AND proname = 'review_events_append_only'

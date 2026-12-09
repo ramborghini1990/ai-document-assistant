@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import dataclasses
 from typing import Annotated, Any, Optional
 
 from fastapi import Depends, Header, Request
@@ -78,8 +77,7 @@ def allow_dispatch(principal: Caller, dry_run: bool = True) -> None:
 def get_context(base: Annotated[ServiceContext, Depends(get_base_context)], principal: Caller) -> ServiceContext:
     """The base context for this caller. A blank reviewer (header mode only) stays blank and a service that needs one
     refuses on its own."""
-    return dataclasses.replace(base, tenant_id=principal.tenant_id, user_id=principal.user_id,
-                               reviewer_id=principal.reviewer_id)
+    return base.for_principal(principal)
 
 
 def get_actor_context(ctx: Annotated[ServiceContext, Depends(get_context)]) -> ServiceContext:

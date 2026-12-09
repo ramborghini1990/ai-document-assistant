@@ -256,6 +256,12 @@ def _required_auth_setting(name: str) -> str:
     return value
 
 
+def get_ui_id_token_audience() -> Optional[str]:
+    """`AUTH_UI_ID_TOKEN_AUDIENCE` (the UI's OIDC client id): set it only for a provider whose access tokens are opaque.
+    The web UI then verifies the ID token against this audience instead (ADR 0013). The API never does."""
+    return _optional_setting("AUTH_UI_ID_TOKEN_AUDIENCE")
+
+
 def get_jwt_settings() -> JwtSettings:
     """`AUTH_ISSUER`, `AUTH_AUDIENCE`, one of `AUTH_JWKS_URL` / `AUTH_PUBLIC_KEY_FILE`, `AUTH_ALGORITHMS` (`RS256`),
     `AUTH_TENANT_CLAIM` (`tenant_id`) or `AUTH_STATIC_TENANT_ID`, `AUTH_USER_CLAIM` (`sub`), `AUTH_ROLE_CLAIM`

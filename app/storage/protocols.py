@@ -196,6 +196,34 @@ class TenantDirectory(Protocol):
         ...
 
 
+# ----------------------------------------------------------------------------- KPI history (ADR 0014)
+@dataclass(frozen=True)
+class StoredKpiSnapshot:
+    """The deadline figures of one tenant as observed on `taken_on` (ISO date); `month` (`YYYY-MM`) is its month."""
+
+    tenant_id: str
+    month: str
+    taken_on: str
+    active: int
+    overdue: int
+    due_soon: int
+
+
+class KpiSnapshotRepository(Protocol):
+    """At most one row per tenant and calendar month: the latest observation made in that month. The figures are the
+    caller's; nothing is computed or filled in here."""
+
+    def record(self, taken_on: str, *, active: int, overdue: int, due_soon: int,
+               tenant_id: Optional[str] = None) -> None:
+        """Store the observation as its month's row. One of an earlier day than the stored row changes nothing.
+        `ValueError` for a day that is not an ISO date or a figure that is not a count; nothing is written then."""
+        ...
+
+    def get(self, month: str, *, tenant_id: Optional[str] = None) -> Optional[StoredKpiSnapshot]:
+        """The row of `month` (`YYYY-MM`), `None` when nothing was observed then. `ValueError` for another shape."""
+        ...
+
+
 # ----------------------------------------------------------------------------- documents
 @dataclass(frozen=True)
 class StoredDocument:

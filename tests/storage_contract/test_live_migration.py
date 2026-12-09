@@ -145,6 +145,7 @@ def seed_once_global(repos, owners):
                                    tenant_id=tenant)
         repos.outbox.enqueue([delivery(tenant, 15)], tenant_id=tenant)                     # waiting
         repos.outbox.claim([delivery(tenant, 30)], stale_after_seconds=900, tenant_id=tenant)   # never reported back
+        repos.kpis.record("2026-11-30", active=3, overdue=1, due_soon=2, tenant_id=tenant)
     return conversations
 
 
@@ -158,7 +159,8 @@ def once_global(repos, conversations):
                      repos.recipients.list_active(tenant_id=tenant),
                      [repos.alert_log.was_sent(f"dl-{tenant}-z.pdf", "2027-01-31", t, "email", "qualita@example.com",
                                                tenant_id=tenant) for t in (7, -1, 30)],
-                     repos.outbox.unavailable([delivery(tenant, t) for t in (30, 15)], tenant_id=tenant))
+                     repos.outbox.unavailable([delivery(tenant, t) for t in (30, 15)], tenant_id=tenant),
+                     repos.kpis.get("2026-11", tenant_id=tenant))
             for tenant, ident in conversations.items()}
 
 

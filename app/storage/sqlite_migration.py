@@ -42,6 +42,8 @@ _SELECTS: Dict[str, str] = {
     "alert_outbox": "SELECT id, tenant_id, deadline_id, due_date, threshold_days, channel, recipient, status, "
                     "claim_token, claimed_at, attempts, last_error, created_at, updated_at FROM alert_outbox "
                     "ORDER BY rowid",
+    "kpi_snapshots": "SELECT tenant_id, month, taken_on, active_count, overdue_count, due_soon_count "
+                     "FROM kpi_snapshots ORDER BY rowid",
 }
 
 

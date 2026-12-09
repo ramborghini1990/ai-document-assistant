@@ -21,3 +21,6 @@ psycopg[binary]==3.3.9
 psycopg-pool==3.3.3
 PyJWT[crypto]==2.15.1
 cryptography==50.0.1
+# OIDC sign-in of the web UI: what `streamlit[auth]` needs (ADR 0013)
+Authlib==1.9.11
+httpx==0.28.1

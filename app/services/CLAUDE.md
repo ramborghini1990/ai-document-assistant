@@ -37,6 +37,10 @@ functions, and nothing above this layer touches a repository, the vector index o
   compare-and-set, runs the existing service unchanged in the tenant and as the requester stored in the row, and records
   the outcome: known service errors keep their code, anything else is `internal_error` with a generic message. No automatic
   retry (ingestion is not idempotent). Queues (`job_queues.py`) and `staging.py` are stdlib only; Celery lives in `worker/`.
-- Authentication (ADR 0009, `auth.py`): builds the authenticator from `AUTH_*` and checks permissions. Services do not
-  check roles themselves; the API does, per route.
+- Authentication (ADR 0009, 0013, `auth.py`): builds the authenticators from `AUTH_*` and checks permissions. Services
+  do not check roles themselves; the API does, per route, and the UI, per action. Both bind the caller with
+  `ServiceContext.for_principal`. A new UI action needs its permission check and a row in
+  `tests/services/test_service_ui_roles.py`.
+- KPI trend (ADR 0014, `dashboard.py`): compare only with a stored snapshot of the previous month; never rebuild or
+  estimate the past. A run whose `today` is not the real date records no snapshot.
 - Tests live in `tests/services/` and use fakes plus the `isolated_database` fixture.

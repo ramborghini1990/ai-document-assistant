@@ -91,3 +91,6 @@ has no login flow and stores no users, passwords or roles.
 
 ## Addendum (2026-12-04): row-level security
 The separate step named above is done: ADR 0010.
+
+## Addendum (2026-12-08): the web UI
+The UI now signs in with the same tokens and role matrix: ADR 0013. The command line tools still do not.

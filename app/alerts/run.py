@@ -3,7 +3,8 @@
 An entry point, not domain code: it goes through the composition root and the alerts service, so deadlines, recipients
 and the alert log come from the backend `DATABASE_URL` selects (ADR 0004). One run serves the default tenant, the one
 named by `--tenant` (ADR 0007), or with `--all-tenants` every tenant that has an active deadline (ADR 0012); that run
-exits 1 when a tenant's dispatch failed. Runs that overlap do not send a message twice.
+exits 1 when a tenant's dispatch failed. Runs that overlap do not send a message twice. A real run on the real date
+also saves the KPI snapshot of each tenant it serves (ADR 0014); `--today` and `--dry-run` save none.
 """
 import argparse
 import dataclasses
@@ -26,8 +27,8 @@ def _tenant(value: str) -> str:
     return value
 
 
-def _run_all_tenants(ctx: ServiceContext, *, dry_run: bool) -> None:
-    outcomes = alert_service.dispatch_all_tenants(ctx, dry_run=dry_run)
+def _run_all_tenants(ctx: ServiceContext, *, dry_run: bool, record_kpis: bool) -> None:
+    outcomes = alert_service.dispatch_all_tenants(ctx, dry_run=dry_run, record_kpis=record_kpis)
     for outcome in outcomes:
         logger.info("scanner_results tenant=%s failed=%s %s", outcome.tenant_id, outcome.failed, dict(outcome.stats))
     failed = sum(1 for outcome in outcomes if outcome.failed)
@@ -52,7 +53,7 @@ def main() -> None:
 
     if args.all_tenants:
         logger.info("scanner_start date=%s dry_run=%s all_tenants=True", scan_date, args.dry_run)
-        _run_all_tenants(ctx, dry_run=args.dry_run)
+        _run_all_tenants(ctx, dry_run=args.dry_run, record_kpis=args.today is None)
         return
     logger.info("scanner_start date=%s dry_run=%s tenant=%s", scan_date, args.dry_run,
                 args.tenant or get_default_tenant_id())
@@ -60,7 +61,7 @@ def main() -> None:
     if skipped:
         logger.warning("deadlines_skipped_other_tenants count=%d: this run serves one tenant; use --all-tenants, or "
                        "one run per tenant with --tenant", skipped)
-    results = alert_service.scheduled_dispatch(ctx, dry_run=args.dry_run)
+    results = alert_service.scheduled_dispatch(ctx, dry_run=args.dry_run, record_kpis=args.today is None)
     logger.info("scanner_results %s", results)
     logger.info("scanner_done")
 

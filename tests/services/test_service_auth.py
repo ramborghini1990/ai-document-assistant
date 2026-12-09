@@ -109,6 +109,81 @@ def test_header_mode_with_database_url_is_refused(monkeypatch, url):
 
 
 @pytest.mark.offline
+def test_for_principal_binds_tenant_user_and_reviewer(ctx):
+    """The one way an adapter (API, UI) turns a verified caller into the context a use-case runs in."""
+    bound = ctx.for_principal(Principal("acme", "ana", "ana", frozenset({Role.RSGA})))
+    assert (bound.tenant_id, bound.user_id, bound.reviewer_id) == ("acme", "ana", "ana")
+    assert bound.repos is ctx.repos and bound.index is ctx.index
+    local = ctx.for_principal(Principal(None, "", "", frozenset({Role.ADMIN})))      # header mode without ids
+    assert (local.tenant_id, local.user_id, local.reviewer_id) == (None, "", "")
+
+
+# ----------------------------------------------------------------------------- sign-in of the web UI (ADR 0013)
+CLIENT_ID = "document-platform-ui"
+
+
+@pytest.mark.offline
+def test_the_ui_verifies_the_access_token_like_the_api(jwt_env):
+    subject = auth.build_ui_authenticator()
+    access = token(sub="ana", role="rsga")
+    assert subject.from_provider(access, None).roles == frozenset({Role.RSGA})
+    assert subject.from_pasted(access).user_id == "ana"
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("access", [None, "", "opaque-access-token"])
+def test_without_the_opt_in_an_id_token_is_never_used(jwt_env, access):
+    id_token = token(aud=CLIENT_ID)
+    with pytest.raises(AuthenticationFailed):
+        auth.build_ui_authenticator().from_provider(access, id_token)
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("access", [None, "", "opaque-access-token", "a.b.c.d.e"])
+def test_the_configured_id_token_stands_in_for_an_opaque_access_token(jwt_env, access):
+    jwt_env.setenv("AUTH_UI_ID_TOKEN_AUDIENCE", CLIENT_ID)
+    principal = auth.build_ui_authenticator().from_provider(access, token(aud=CLIENT_ID, sub="ana", role="viewer"))
+    assert (principal.user_id, principal.roles) == ("ana", frozenset({Role.VIEWER}))
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("changes, error", [({"exp": 1}, AuthenticationFailed),
+                                            ({"aud": "someone-else"}, AuthenticationFailed),
+                                            ({"role": "guest"}, AccessDenied)])
+def test_a_jwt_access_token_that_is_refused_is_never_replaced_by_the_id_token(jwt_env, changes, error):
+    jwt_env.setenv("AUTH_UI_ID_TOKEN_AUDIENCE", CLIENT_ID)
+    with pytest.raises(error):
+        auth.build_ui_authenticator().from_provider(token(**changes), token(aud=CLIENT_ID))
+
+
+@pytest.mark.offline
+def test_the_id_token_must_name_the_configured_client(jwt_env):
+    jwt_env.setenv("AUTH_UI_ID_TOKEN_AUDIENCE", CLIENT_ID)
+    with pytest.raises(AuthenticationFailed):
+        auth.build_ui_authenticator().from_provider(None, token(aud="another-app"))
+
+
+@pytest.mark.offline
+def test_a_pasted_id_token_is_refused_even_with_the_opt_in(jwt_env):
+    jwt_env.setenv("AUTH_UI_ID_TOKEN_AUDIENCE", CLIENT_ID)
+    with pytest.raises(AuthenticationFailed):
+        auth.build_ui_authenticator().from_pasted(token(aud=CLIENT_ID))
+
+
+@pytest.mark.offline
+def test_a_blank_id_token_audience_stops_the_start(jwt_env):
+    jwt_env.setenv("AUTH_UI_ID_TOKEN_AUDIENCE", "  ")
+    with pytest.raises(ValueError, match="AUTH_UI_ID_TOKEN_AUDIENCE"):
+        auth.build_ui_authenticator()
+
+
+@pytest.mark.offline
+def test_the_ui_in_header_mode_is_the_header_authenticator(monkeypatch):
+    monkeypatch.setenv("AUTH_MODE", "headers")
+    assert isinstance(auth.build_ui_authenticator(), auth.HeaderAuthenticator)
+
+
+@pytest.mark.offline
 def test_require_permission_raises_access_denied():
     viewer = Principal("default", "ana", "ana", frozenset({Role.VIEWER}))
     auth.require_permission(viewer, Permission.READ)

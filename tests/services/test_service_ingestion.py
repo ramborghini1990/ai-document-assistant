@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.errors import UnreadableDocument
-from app.services.ingestion import ingest_document, list_workspace, remove_document, reset_workspace
+from app.services.ingestion import ingest_document, list_workspace, remove_document, reset_workspace, workspace
 from app.storage.errors import NotFound
 
 
@@ -130,6 +130,15 @@ def test_list_workspace_skips_removed_and_foreign_documents(ctx, other_tenant, u
     remove_document(ctx, gone.document_id)
     theirs = upload("t.pdf", "terzo", context=other_tenant)
     assert [d.name for d in list_workspace(ctx, [mine.document_id, gone.document_id, theirs.document_id])] == ["a.pdf"]
+
+
+@pytest.mark.offline
+def test_workspace_is_the_session_or_the_tenant_archive_never_another_tenants(ctx, other_tenant, upload):
+    mine, other = upload("a.pdf", "alfa"), upload("b.pdf", "beta")
+    upload("t.pdf", "terzo", context=other_tenant)
+    assert [d.name for d in workspace(ctx, [mine.document_id], whole_archive=False)] == ["a.pdf"]
+    assert workspace(ctx, [], whole_archive=False) == []
+    assert {d.document_id for d in workspace(ctx, [], whole_archive=True)} == {mine.document_id, other.document_id}
 
 
 # ----------------------------------------------------------------------------- tenancy of the vector index (ADR 0008)

@@ -3,8 +3,8 @@
 Loaded when Claude reads or edits files in this folder.
 
 - Repositories are the only place SQL for documents, pages, extraction results, review events, deadlines,
-  background jobs, users, company profiles, conversations, messages, alert recipients, the alert delivery outbox and the
-  alert log lives. Protocols are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
+  background jobs, users, company profiles, conversations, messages, alert recipients, the alert delivery outbox, the
+  alert log and the monthly KPI snapshots lives. Protocols are in `protocols.py`; implementations are `sqlite_*.py` and `pg_*.py`
   (ADR 0004); `factory.build_repositories()` picks the set from `DATABASE_URL`.
 - Two backends, one behaviour: validate in `prepare.py`, map rows in `rows.py` (never a private copy), and add every
   behaviour to `tests/storage_contract/`. A new Protocol method needs a row in `CALLS` there.

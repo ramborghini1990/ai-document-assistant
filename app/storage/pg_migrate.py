@@ -59,6 +59,8 @@ INSERTS: Mapping[str, str] = {
                     "recipient, status, claim_token, claimed_at, attempts, last_error, created_at, updated_at) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                     "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "kpi_snapshots": "INSERT INTO kpi_snapshots (tenant_id, month, taken_on, active_count, overdue_count, "
+                     "due_soon_count) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
 }
 
 # table -> (statement, the `Lookup` fields that are its parameters, before the tenant it is read as)
@@ -102,6 +104,8 @@ _SELECTS: Mapping[str, Tuple[str, Tuple[str, ...]]] = {
                      "claim_token, claimed_at, attempts, last_error, created_at, updated_at FROM alert_outbox "
                      "WHERE (id = ANY(%s::text[]) OR deadline_id = ANY(%s::text[])) AND tenant_id = %s",
                      ("ids", "scope")),
+    "kpi_snapshots": ("SELECT tenant_id, month, taken_on, active_count, overdue_count, due_soon_count "
+                      "FROM kpi_snapshots WHERE (tenant_id = ANY(%s::text[])) AND tenant_id = %s", ("ids",)),
 }
 
 

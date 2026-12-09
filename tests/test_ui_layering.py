@@ -78,9 +78,17 @@ LEGACY_SESSION_KEYS = ("extracted_data", "reviewed_data", "indexed_documents", "
 
 
 @pytest.mark.offline
-def test_streamlit_app_imports_only_ui_and_services():
-    offenders = sorted(m for m in imported_modules(UI_FILE)
+def test_the_ui_imports_only_ui_and_services():
+    offenders = sorted(f"{p.name}: {m}" for p in UI_FILE.parent.glob("*.py") for m in imported_modules(p)
                        if m.split(".")[0] == "app" and not any(_matches(m, ok) for ok in UI_ALLOWED_PREFIXES))
+    assert offenders == []
+
+
+@pytest.mark.offline
+def test_the_ui_verifies_no_token_itself():
+    """Signature and claim checks stay in `app/auth` behind `app/services/auth` (ADR 0013)."""
+    offenders = [p.name for p in UI_FILE.parent.glob("*.py")
+                 if any(_matches(m, bad) for m in imported_modules(p) for bad in ("jwt", "authlib"))]
     assert offenders == []
 
 

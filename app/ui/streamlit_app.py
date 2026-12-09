@@ -3,6 +3,9 @@
 Reads widgets, calls `app.services.*`, renders the result. Documents, page text, extraction and review results and
 deadlines live in the repositories behind the services; `st.session_state` keeps only what belongs to this browser
 session: the ids of its documents, the user / conversation ids, widget choices and the last generated report.
+
+The caller signs in first (`app/ui/sign_in.py`, ADR 0013). An action the role does not have is not rendered, and its
+service call sits under the same condition.
 """
 import html
 import sys
@@ -14,7 +17,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import streamlit as st
 import pandas as pd
-from typing import List
+from typing import List, Optional
 from PIL import Image
 
 FAVICON_PATH = Path(__file__).resolve().parent / "assets" / "favicon.png"
@@ -33,18 +36,23 @@ from app.ui.theme import (
     progress_percent,
     show_pipeline_stage,
 )
+from app.ui import sign_in
 from app.services import alerts, chat
+from app.services.auth import Permission, Principal, Role
 from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool
 from app.services.catalog import modules as list_modules, reload_schemas
 from app.services.context import ServiceContext
-from app.services.dashboard import dashboard_kpis
+from app.services.dashboard import deadline_overview
 from app.services.deadlines import clear_registry, sync_deadlines
 from app.services.errors import (AmbiguousDocumentNames, DispatchBlocked, ExtractionFailed, InvalidRecipient,
                                  NoDocuments, NotFound, ReviewRejected, StaleGrid)
 from app.services.extraction import load_payload, run_manual_extraction, run_pipeline_extraction
-from app.services.ingestion import ingest_document, list_workspace, remove_document, reset_workspace
+from app.services.identity import ensure_user
+from app.services.ingestion import (ingest_document, list_workspace, remove_document, workspace,
+                                    reset_workspace)
 from app.services.profile import load_profile, save_profile
 from app.services.reports import build_module_exports, build_platform_report
+from app.services.results import KpiTrend
 from app.services.review import review_grid, save_review_grid
 from app.services.routing import list_route_options, plan_routes, reconcile_routes
 
@@ -59,17 +67,22 @@ def _base_context() -> ServiceContext:
 
 
 def _ctx() -> ServiceContext:
-    return _base_context().for_user(st.session_state.user_id)
+    return _base_context().for_principal(sign_in.principal())
 
 
-def initialize_session():
+def initialize_session(principal: Principal):
     """Inizializzazione della sessione (idempotente)."""
     ensure_schema()
     base = _base_context()
 
     if "user_id" not in st.session_state:
-        st.session_state.user_id, st.session_state.conversation_id = chat.start_session(base)
-    if "conversation_id" not in st.session_state:
+        if principal.user_id:                                # verified identity (AUTH_MODE=jwt)
+            if principal.can(Permission.DOCUMENTS_WRITE) or principal.can(Permission.CHAT_USE):
+                ensure_user(base.for_principal(principal), principal.user_id)    # so it can own what it writes
+            st.session_state.user_id = principal.user_id
+        else:                                                # local mode: an anonymous user per session
+            st.session_state.user_id, st.session_state.conversation_id = chat.start_session(base)
+    if "conversation_id" not in st.session_state and principal.can(Permission.CHAT_USE):
         st.session_state.conversation_id = chat.new_conversation(_ctx())
 
     all_mods = list_modules()
@@ -106,6 +119,10 @@ def reset_conversation():
 
 def _reset_vector_index_callback():
     # the index is shared with other sessions: remove only this session's uploads, by id, never the whole collection
+    # a callback runs before the script, so before this run's sign-in check: verify the caller again
+    caller = sign_in.verified()
+    if caller is None or not caller.can(Permission.DOCUMENTS_DELETE):
+        return
     ss = st.session_state
     ids = list(ss.document_ids)
     reset_workspace(_ctx(), ids)
@@ -116,58 +133,75 @@ def _reset_vector_index_callback():
     ss.flash_msg = "Indice vettoriale azzerato con successo!"
 
 
-def render_platform_pipeline(ctx: ServiceContext, docs, preferred_module: str) -> None:
+def _routing_editor(plan, docs):
+    """The routing table with the user's corrections; returns document id -> route or None."""
     ss = st.session_state
     options = list_route_options()
     labels = {o.route: o.label for o in options}
     by_label = {o.label: o.route for o in options}
     ids = [d.document_id for d in docs]
+    rows = []
+    for d in docs:
+        dec = plan[d.document_id]
+        route = ss.routing_overrides.get(d.document_id, dec.route)
+        rows.append({"Documento": d.name, "Instradamento": labels.get(route, EXCLUDE_LABEL),
+                     "Score": round(dec.score, 1), "Esito": dec.reason})
+
+    edited = st.data_editor(
+        pd.DataFrame(rows), hide_index=True, use_container_width=True,
+        key=f"routing_editor_{abs(hash(tuple(ids)))}",
+        column_config={"Instradamento": st.column_config.SelectboxColumn(
+            options=[EXCLUDE_LABEL] + list(by_label), required=True)},
+        disabled=["Documento", "Score", "Esito"],
+    )
+
+    choices = reconcile_routes(plan, {d.document_id: by_label.get(row["Instradamento"])
+                                      for d, (_, row) in zip(docs, edited.iterrows())})
+    ss.routing_overrides = dict(choices.overrides)
+    return choices.effective
+
+
+def render_platform_pipeline(ctx: ServiceContext, principal: Principal, docs, preferred_module: str) -> None:
+    ss = st.session_state
+    ids = [d.document_id for d in docs]
+    can_extract = principal.can(Permission.EXTRACTION_RUN)
 
     with st.expander(":material/auto_mode: Analisi Automatica Piattaforma (Routing & Fascicolo)", expanded=True):
         st.caption("I documenti vengono assegnati in modo deterministico al modulo/schema più adatto "
-                   "(regole in schemas/*.json). È possibile correggere l'instradamento prima dell'avvio.")
+                   "(regole in schemas/*.json). È possibile correggere l'instradamento prima dell'avvio."
+                   if can_extract else "Genera il fascicolo dai dati già estratti dei documenti elencati.")
 
         try:
             plan = plan_routes(docs, preferred_module)
         except AmbiguousDocumentNames as exc:
-            st.error(f"{exc}. Rimuovi o rinomina i documenti duplicati per usare il routing automatico.")
-            return
-        rows = []
-        for d in docs:
-            dec = plan[d.document_id]
-            route = ss.routing_overrides.get(d.document_id, dec.route)
-            rows.append({"Documento": d.name, "Instradamento": labels.get(route, EXCLUDE_LABEL),
-                         "Score": round(dec.score, 1), "Esito": dec.reason})
+            if can_extract:
+                st.error(f"{exc}. Rimuovi o rinomina i documenti duplicati per usare il routing automatico.")
+                return
+            plan = {}               # routes only label a sheet of the report: leave them out rather than guess
 
-        edited = st.data_editor(
-            pd.DataFrame(rows), hide_index=True, use_container_width=True,
-            key=f"routing_editor_{abs(hash(tuple(ids)))}",
-            column_config={"Instradamento": st.column_config.SelectboxColumn(
-                options=[EXCLUDE_LABEL] + list(by_label), required=True)},
-            disabled=["Documento", "Score", "Esito"],
-        )
-
-        choices = reconcile_routes(plan, {d.document_id: by_label.get(row["Instradamento"])
-                                          for d, (_, row) in zip(docs, edited.iterrows())})
-        ss.routing_overrides = dict(choices.overrides)
-        effective = choices.effective
-
-        c_run, c_rebuild = st.columns(2)
-        run = c_run.button(
-            "Esegui analisi completa",
-            icon=":material/play_arrow:",
-            type="primary",
-            use_container_width=True,
-            key="btn_run_pipeline",
-            help="Estrae solo i documenti non ancora analizzati, sincronizza le scadenze e genera il fascicolo.",
-        )
-        rebuild = c_rebuild.button(
-            "Rigenera solo fascicolo",
-            icon=":material/refresh:",
-            use_container_width=True,
-            key="btn_rebuild_report",
-            help="Ricostruisce il fascicolo Excel includendo le modifiche fatte nella griglia di revisione.",
-        )
+        run = False
+        if can_extract:
+            effective = _routing_editor(plan, docs)
+            c_run, c_rebuild = st.columns(2)
+            run = c_run.button(
+                "Esegui analisi completa",
+                icon=":material/play_arrow:",
+                type="primary",
+                use_container_width=True,
+                key="btn_run_pipeline",
+                help="Estrae solo i documenti non ancora analizzati, sincronizza le scadenze e genera il fascicolo.",
+            )
+            rebuild = c_rebuild.button(
+                "Rigenera solo fascicolo",
+                icon=":material/refresh:",
+                use_container_width=True,
+                key="btn_rebuild_report",
+                help="Ricostruisce il fascicolo Excel includendo le modifiche fatte nella griglia di revisione.",
+            )
+        else:
+            effective = reconcile_routes(plan, {}).effective          # the automatic routes
+            rebuild = st.button("Genera fascicolo", icon=":material/refresh:", use_container_width=True,
+                                key="btn_rebuild_report")
 
         if run or rebuild:
             stage_bar, stage_caption = st.empty(), st.empty()
@@ -199,7 +233,7 @@ def render_platform_pipeline(ctx: ServiceContext, docs, preferred_module: str) -
 
             show_pipeline_stage(stage_bar, stage_caption, 1)                      # 40% - checks & deadline sync
             try:
-                n_dl = sync_deadlines(ctx, ids)
+                n_dl = sync_deadlines(ctx, ids) if can_extract else 0      # building a report writes no deadline
             except StaleGrid as exc:
                 st.warning(str(exc))
                 return
@@ -234,6 +268,63 @@ def render_platform_pipeline(ctx: ServiceContext, docs, preferred_module: str) -
                 )
 
 
+def _render_recipients(ctx: ServiceContext, may_manage: bool) -> None:
+    st.divider()
+    st.markdown("#### Destinatari")
+    if may_manage:
+        r1, r2 = st.columns([2, 1])
+        with r1:
+            address = st.text_input("Email o numero di telefono", key="new_alert_addr")
+        with r2:
+            channel = st.selectbox("Canale", ["email", "sms"], key="new_alert_ch")
+        if st.button("Aggiungi destinatario", icon=":material/person_add:", use_container_width=True):
+            try:
+                alerts.add_recipient(ctx, channel, address)
+            except InvalidRecipient as exc:
+                st.warning(str(exc))
+            else:
+                st.success("Destinatario aggiunto.")
+                st.rerun()
+    recipients = alerts.list_recipients(ctx)
+    if not recipients:
+        st.info("Nessun destinatario configurato.")
+        return
+    st.dataframe(pd.DataFrame([{"Canale": r["channel"].upper(), "Destinatario": r["address"]} for r in recipients]),
+                 use_container_width=True, hide_index=True)
+    if not may_manage:
+        return
+    c_sel_rec, c_del_rec, c_clear_rec = st.columns([2.5, 1.2, 1.3], gap="small")
+    with c_sel_rec:
+        target_rec_id = st.selectbox(
+            "Seleziona destinatario da rimuovere",
+            options=[r["id"] for r in recipients],
+            format_func=lambda rid: next(f"[{r['channel'].upper()}] {r['address']}" for r in recipients if r["id"] == rid),
+            key="sel_remove_recipient",
+            label_visibility="collapsed",
+        )
+    with c_del_rec:
+        if st.button("Rimuovi destinatario", icon=":material/delete:", use_container_width=True, key="btn_remove_recipient"):
+            if target_rec_id and alerts.remove_recipient(ctx, target_rec_id):
+                st.toast("Destinatario rimosso con successo.")
+                st.rerun()
+    with c_clear_rec:
+        if st.button("Svuota tutti i destinatari", icon=":material/delete_forever:", use_container_width=True, key="btn_clear_all_recipients"):
+            count = alerts.clear_recipients(ctx)
+            st.toast(f"Tutti i destinatari sono stati rimossi ({count}).")
+            st.rerun()
+
+
+def _trend_metric(column, label: str, value: int, trend: Optional[KpiTrend], field: str, *, color: str = "off") -> None:
+    """One deadline card. The change is shown only when last month was observed; the service computes it."""
+    if trend is None:
+        column.metric(label, value)
+        return
+    change = getattr(trend, field)
+    column.metric(label, value, delta=f"{change:+d}" if change else "Invariato",
+                  delta_color=color if change else "off", delta_arrow="auto" if change else "off",
+                  delta_description=f"rilevazione del {trend.since:%d/%m/%Y}")
+
+
 def render_ui():
     from app.logging_config import configure_logging  # local: this module patches sys.path before its app.* imports
     configure_logging()  # idempotent: Streamlit re-runs this script on every interaction
@@ -253,7 +344,10 @@ def render_ui():
     )
     inject_custom_css()
 
-    initialize_session()
+    principal = sign_in.require_sign_in()                       # nothing below runs without a caller
+    initialize_session(principal)
+    principal = sign_in.principal()                             # local mode: now with its session user
+    can = principal.can
 
     flash = st.session_state.pop("flash_msg", None)
     if flash:
@@ -266,7 +360,9 @@ def render_ui():
         st.error("Nessun modulo operativo disponibile. Verificare schemas/*.json.")
         return
 
-    docs = list_workspace(ctx, ss.document_ids)                 # the repository is the source of truth
+    # A writer works on the documents of its own session. A role that cannot upload reads its tenant's archive, as the
+    # API lets it. The repository is the source of truth either way.
+    docs = workspace(ctx, ss.document_ids, whole_archive=not can(Permission.DOCUMENTS_WRITE))
     ss.document_ids = [d.document_id for d in docs]
     profile = load_profile(ctx)
 
@@ -280,6 +376,8 @@ def render_ui():
             ":material/analytics:  Estrazione & Revisione",
             ":material/notifications_active:  Avvisi",
         ]
+        if not can(Permission.CHAT_USE):
+            nav_options = [option for option in nav_options if "Chat Documentale" not in option]
         if ss.get("workspace_page") not in nav_options:       # session opened before a menu rename: start from the first page
             ss.pop("workspace_page", None)
         page = st.radio(
@@ -305,22 +403,27 @@ def render_ui():
             f"<small>{len(docs)} documenti attivi</small></div></div>",
             unsafe_allow_html=True,
         )
-        with st.expander("Strumenti amministrativi", expanded=False):
-            if st.button("Ricarica schemi", icon=":material/refresh:", use_container_width=True):
-                reload_schemas()
-                st.success("Schemi aggiornati.")
-                st.rerun()
-            if st.button("Nuova conversazione", icon=":material/chat:", use_container_width=True):
-                reset_conversation()
-                st.rerun()
-            danger_zone_marker()
-            st.caption("L'operazione elimina l'indice vettoriale persistente.")
-            confirm_reset = st.checkbox("Confermo il reset dell'indice", key="confirm_reset_index")
-            st.button(
-                "Reset indice vettoriale", icon=":material/delete_forever:",
-                use_container_width=True, disabled=not confirm_reset,
-                key="btn_reset_index", on_click=_reset_vector_index_callback,
-            )
+        sign_in.render_account(principal)
+        may_reload = Role.ADMIN in principal.roles              # the registry is shared by every tenant
+        if may_reload or can(Permission.CHAT_USE) or can(Permission.DOCUMENTS_DELETE):
+            with st.expander("Strumenti amministrativi", expanded=False):
+                if may_reload and st.button("Ricarica schemi", icon=":material/refresh:", use_container_width=True):
+                    reload_schemas()
+                    st.success("Schemi aggiornati.")
+                    st.rerun()
+                if can(Permission.CHAT_USE) and st.button("Nuova conversazione", icon=":material/chat:",
+                                                          use_container_width=True):
+                    reset_conversation()
+                    st.rerun()
+                if can(Permission.DOCUMENTS_DELETE):
+                    danger_zone_marker()
+                    st.caption("L'operazione elimina l'indice vettoriale persistente.")
+                    confirm_reset = st.checkbox("Confermo il reset dell'indice", key="confirm_reset_index")
+                    st.button(
+                        "Reset indice vettoriale", icon=":material/delete_forever:",
+                        use_container_width=True, disabled=not confirm_reset,
+                        key="btn_reset_index", on_click=_reset_vector_index_callback,
+                    )
 
     page_hero_config = {
         "Area Documentale": {
@@ -361,13 +464,18 @@ def render_ui():
     # PAGE 1 — upload, preview, routing and batch pipeline
     if "Area Documentale" in page:
         section_title("Area Documentale & Pipeline", "Caricamento, anteprima, routing deterministico ed esportazione del fascicolo.")
-        uploaded_files = st.file_uploader(
-            "Aggiungi documenti all'area di lavoro",
-            type=["pdf", "docx", "xlsx", "xls", "jpg", "jpeg", "png", "webp"],
-            accept_multiple_files=True,
-            help="PDF digitali o scansionati, Word, Excel e immagini.",
-            key="workspace_file_uploader",
-        )
+        uploaded_files = None
+        if can(Permission.DOCUMENTS_WRITE):
+            uploaded_files = st.file_uploader(
+                "Aggiungi documenti all'area di lavoro",
+                type=["pdf", "docx", "xlsx", "xls", "jpg", "jpeg", "png", "webp"],
+                accept_multiple_files=True,
+                help="PDF digitali o scansionati, Word, Excel e immagini.",
+                key="workspace_file_uploader",
+            )
+        else:
+            st.caption("Il tuo ruolo consente la sola consultazione: sono elencati tutti i documenti attivi "
+                       "dell'organizzazione.")
         if uploaded_files:
             known = {d.name for d in docs}
             todo = []
@@ -433,36 +541,37 @@ def render_ui():
             rows = [{"Documento": d.name, "Pagine": len(d.pages), "Segmenti": d.chunks, "Stato": d.status} for d in docs]
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-            c_del_doc, c_del_btn, c_del_all = st.columns([2.5, 1, 1], gap="small")
-            with c_del_doc:
-                target_to_remove = st.selectbox(
-                    "Seleziona documento da rimuovere",
-                    options=list(names),
-                    format_func=lambda i: names[i],
-                    key="sel_remove_doc",
-                    label_visibility="collapsed",
-                )
-            with c_del_btn:
-                if st.button("Elimina documento", icon=":material/delete:", use_container_width=True, key="btn_delete_doc"):
-                    if target_to_remove:
-                        try:
-                            remove_document(ctx, target_to_remove)
-                        except NotFound:
-                            pass
-                        ss.document_ids = [i for i in ss.document_ids if i != target_to_remove]
-                        ss.processing_errors.pop(names[target_to_remove], None)
-                        _forget_session_artifacts([target_to_remove])
-                        st.toast(f"Documento '{names[target_to_remove]}' rimosso dall'area di lavoro.")
+            if can(Permission.DOCUMENTS_DELETE):
+                c_del_doc, c_del_btn, c_del_all = st.columns([2.5, 1, 1], gap="small")
+                with c_del_doc:
+                    target_to_remove = st.selectbox(
+                        "Seleziona documento da rimuovere",
+                        options=list(names),
+                        format_func=lambda i: names[i],
+                        key="sel_remove_doc",
+                        label_visibility="collapsed",
+                    )
+                with c_del_btn:
+                    if st.button("Elimina documento", icon=":material/delete:", use_container_width=True, key="btn_delete_doc"):
+                        if target_to_remove:
+                            try:
+                                remove_document(ctx, target_to_remove)
+                            except NotFound:
+                                pass
+                            ss.document_ids = [i for i in ss.document_ids if i != target_to_remove]
+                            ss.processing_errors.pop(names[target_to_remove], None)
+                            _forget_session_artifacts([target_to_remove])
+                            st.toast(f"Documento '{names[target_to_remove]}' rimosso dall'area di lavoro.")
+                            st.rerun()
+                with c_del_all:
+                    if st.button("Svuota tutto", icon=":material/delete_sweep:", use_container_width=True, key="btn_delete_all"):
+                        removed_ids = list(names)
+                        reset_workspace(ctx, removed_ids)
+                        ss.document_ids = []
+                        _forget_session_artifacts(removed_ids)
+                        reset_conversation()
+                        st.toast("Tutti i documenti sono stati rimossi.")
                         st.rerun()
-            with c_del_all:
-                if st.button("Svuota tutto", icon=":material/delete_sweep:", use_container_width=True, key="btn_delete_all"):
-                    removed_ids = list(names)
-                    reset_workspace(ctx, removed_ids)
-                    ss.document_ids = []
-                    _forget_session_artifacts(removed_ids)
-                    reset_conversation()
-                    st.toast("Tutti i documenti sono stati rimossi.")
-                    st.rerun()
 
             with st.expander("🔍 Anteprima testo estratto (Opzionale)", expanded=False):
                 preview_id = st.selectbox("Seleziona documento da visualizzare", options=list(names),
@@ -482,7 +591,7 @@ def render_ui():
                         ss.processing_errors.clear()
                         st.rerun()
             st.divider()
-            render_platform_pipeline(ctx, docs, current_module.module_id)
+            render_platform_pipeline(ctx, principal, docs, current_module.module_id)
         else:
             if ss.processing_errors:
                 with st.expander("Documenti con errori", expanded=True):
@@ -491,26 +600,30 @@ def render_ui():
                     if st.button("Cancella errori", icon=":material/clear_all:", key="btn_clear_proc_errors_empty"):
                         ss.processing_errors.clear()
                         st.rerun()
-            st.info("Carica uno o più documenti per avviare il workspace.")
+            st.info("Carica uno o più documenti per avviare il workspace." if can(Permission.DOCUMENTS_WRITE)
+                    else "Non ci sono documenti attivi da consultare.")
 
     # PAGE 2 — tenant profile
     elif "Profilo Anagrafico" in page:
         section_title("Profilo Anagrafico & Utente", "Metadati riutilizzati nelle intestazioni e nelle firme dei report ufficiali.")
         prof = profile
+        locked = not can(Permission.PROFILE_WRITE)
         with st.container(border=True):
             st.markdown("#### Anagrafica Aziendale")
             c1, c2 = st.columns(2, gap="large")
             with c1:
-                c_name = st.text_input("Ragione sociale", value=prof.get("company_name", ""), placeholder="inambiente S.r.l.", key="tenant_company_name")
-                c_vat = st.text_input("Partita IVA / Codice fiscale", value=prof.get("vat_number", ""), key="tenant_vat")
+                c_name = st.text_input("Ragione sociale", value=prof.get("company_name", ""), placeholder="inambiente S.r.l.", key="tenant_company_name", disabled=locked)
+                c_vat = st.text_input("Partita IVA / Codice fiscale", value=prof.get("vat_number", ""), key="tenant_vat", disabled=locked)
             with c2:
-                c_addr = st.text_area("Sede operativa", value=prof.get("address", ""), height=100, key="tenant_address")
-                c_rsga = st.text_input("Responsabile SGA / referente", value=prof.get("rsga_name", ""), key="tenant_rsga")
+                c_addr = st.text_area("Sede operativa", value=prof.get("address", ""), height=100, key="tenant_address", disabled=locked)
+                c_rsga = st.text_input("Responsabile SGA / referente", value=prof.get("rsga_name", ""), key="tenant_rsga", disabled=locked)
         with st.container(border=True):
             st.markdown("#### Direzione tecnica e firme")
-            c_dir = st.text_input("Direzione tecnica / firmatario", value=prof.get("technical_director", ""), key="tenant_director")
+            c_dir = st.text_input("Direzione tecnica / firmatario", value=prof.get("technical_director", ""), key="tenant_director", disabled=locked)
             st.caption("I campi disponibili riflettono lo schema del profilo aziendale attualmente supportato dal database.")
-        if st.button("Salva profilo aziendale", icon=":material/save:", type="primary", use_container_width=True):
+        if locked:
+            st.caption("Sola lettura: il profilo aziendale può essere modificato da un amministratore.")
+        elif st.button("Salva profilo aziendale", icon=":material/save:", type="primary", use_container_width=True):
             save_profile(ctx, c_name, c_vat, c_addr, c_rsga, c_dir)
             st.success("Profilo aziendale salvato.")
             st.rerun()
@@ -521,7 +634,7 @@ def render_ui():
             st.caption(f"P.IVA: {c_vat.strip() or '—'} · Responsabile SGA: {c_rsga.strip() or '—'} · Direzione tecnica: {c_dir.strip() or '—'}")
 
     # PAGE 3 — full-page RAG chat. Top-K remains config-driven.
-    elif "Chat Documentale" in page:
+    elif "Chat Documentale" in page and can(Permission.CHAT_USE):
         section_title("Chat Documentale", "Interroga il contenuto dei documenti attivi. Le risposte si basano sui passaggi recuperati e sui metadati strutturati.")
         history = chat.history(ctx, ss.conversation_id)
         with st.container(height=500, border=True):
@@ -533,7 +646,8 @@ def render_ui():
         query = st.chat_input("Scrivi una domanda sui documenti attivi…")
         if query:
             if not docs:
-                st.warning("Prima carica almeno un documento nella pagina Area Documentale & Pipeline.")
+                st.warning("Prima carica almeno un documento nella pagina Area Documentale & Pipeline."
+                           if can(Permission.DOCUMENTS_WRITE) else "Non ci sono documenti attivi da interrogare.")
             else:
                 with loader("Ricerca nei documenti", "Recupero semantico e generazione della risposta…", "orbit"):
                     try:
@@ -567,8 +681,9 @@ def render_ui():
         )
         schema = current_module.schemas[schema_name]
         if not docs:
-            st.info("Carica prima i documenti dalla pagina Area Documentale & Pipeline.")
-        else:
+            st.info("Carica prima i documenti dalla pagina Area Documentale & Pipeline."
+                    if can(Permission.DOCUMENTS_WRITE) else "Non ci sono documenti attivi da consultare.")
+        elif can(Permission.EXTRACTION_RUN):
             names = {d.document_id: d.name for d in docs}
             target = st.selectbox("Documenti sorgente", [ALL_DOCUMENTS] + list(names),
                                   format_func=lambda i: i if i == ALL_DOCUMENTS else names[i], key=f"doc_target_{mid}")
@@ -598,21 +713,25 @@ def render_ui():
         df = review_grid(ctx, ss.document_ids, mid, schema_name)
         if not df.empty:
             st.metric("Record disponibili per revisione", len(df))
-            version = ss.editor_version.get((mid, schema_name), 0)
-            edited_df = st.data_editor(
-                df, use_container_width=True, num_rows="dynamic", key=f"editor_{mid}_{schema_name}_{version}",
-                column_config={"_rid": None, "source_document": st.column_config.SelectboxColumn(
-                    "source_document", options=[d.name for d in docs])},
-                disabled=["source_page"])
-            try:
-                save_review_grid(ctx, ss.document_ids, mid, schema_name, edited_df)
-            except (ReviewRejected, AmbiguousDocumentNames) as exc:
-                st.warning(str(exc))
-            except StaleGrid as exc:
-                _bump_editor_versions([(mid, schema_name)])      # a new editor: never replay old row positions
-                st.warning(str(exc))
-            st.caption("Le modifiche manuali vengono normalizzate nuovamente e i campi derivati sono ricalcolati dal motore esistente. "
-                       "Le nuove righe devono indicare il documento di origine.")
+            if can(Permission.REVIEW_WRITE):
+                version = ss.editor_version.get((mid, schema_name), 0)
+                edited_df = st.data_editor(
+                    df, use_container_width=True, num_rows="dynamic", key=f"editor_{mid}_{schema_name}_{version}",
+                    column_config={"_rid": None, "source_document": st.column_config.SelectboxColumn(
+                        "source_document", options=[d.name for d in docs])},
+                    disabled=["source_page"])
+                try:
+                    save_review_grid(ctx, ss.document_ids, mid, schema_name, edited_df)
+                except (ReviewRejected, AmbiguousDocumentNames) as exc:
+                    st.warning(str(exc))
+                except StaleGrid as exc:
+                    _bump_editor_versions([(mid, schema_name)])      # a new editor: never replay old row positions
+                    st.warning(str(exc))
+                st.caption("Le modifiche manuali vengono normalizzate nuovamente e i campi derivati sono ricalcolati dal motore esistente. "
+                           "Le nuove righe devono indicare il documento di origine.")
+            else:
+                st.dataframe(df.drop(columns=["_rid"]), use_container_width=True, hide_index=True)
+                st.caption("Griglia in sola lettura per il tuo ruolo.")
             fields = schema.ordered_field_names()
             field_labels = schema.all_labels()
             selected = st.multiselect("Campi inclusi nei report", fields, default=ss.export_fields.get(mid, {}).get(schema_name, fields), format_func=lambda f: field_labels.get(f, f), key=f"export_cols_{mid}_{schema_name}")
@@ -628,14 +747,16 @@ def render_ui():
     # PAGE 5 — deadlines and notifications
     elif "Avvisi" in page:
         section_title("Monitoraggio Scadenze & Avvisi", "Scadenze attive, stato di conformità e gestione dei canali di notifica.")
-        kpis = dashboard_kpis(ctx)
+        overview = deadline_overview(ctx)
+        kpis, trend = overview.kpis, overview.trend
         a, b, c = st.columns(3)
-        a.metric("Scadenze attive", kpis.active)
-        b.metric("Scadute", kpis.overdue)
-        c.metric("Entro 30 giorni", kpis.due_soon)
+        _trend_metric(a, "Scadenze attive", kpis.active, trend, "active")
+        _trend_metric(b, "Scadute", kpis.overdue, trend, "overdue", color="inverse")
+        _trend_metric(c, "Entro 30 giorni", kpis.due_soon, trend, "due_soon")
         c_sync, c_sim = st.columns(2, gap="large")
         with c_sync:
-            if st.button("Sincronizza scadenze dai record", icon=":material/sync:", use_container_width=True):
+            if can(Permission.EXTRACTION_RUN) and st.button("Sincronizza scadenze dai record", icon=":material/sync:",
+                                                             use_container_width=True):
                 try:
                     count = sync_deadlines(ctx, ss.document_ids)
                 except StaleGrid as exc:
@@ -644,31 +765,34 @@ def render_ui():
                     st.success(f"Scadenze sincronizzate: {count}")
                     st.rerun()
         with c_sim:
-            if st.button("Simula invio (dry-run)", icon=":material/science:", use_container_width=True):
+            if can(Permission.ALERTS_READ) and st.button("Simula invio (dry-run)", icon=":material/science:",
+                                                         use_container_width=True):
                 ss.last_dispatch_result = ("dry_run", alerts.simulate_dispatch(ctx).stats)
-        channels = alerts.notifier_status()
-        st.markdown("#### Canali di notifica")
-        e1, e2 = st.columns(2)
-        for column, channel in zip((e1, e2), channels):
-            column.markdown(f"**{channel.name}** · {'Configurato' if channel.configured else 'Non configurato'}")
-        for channel in channels:
-            if not channel.configured:
-                st.caption(f"{channel.name}: imposta {', '.join(channel.missing_settings)} nel file .env "
-                           f"(o nei Secrets di Streamlit Cloud) e riavvia l'applicazione.")
+        if can(Permission.ALERTS_READ):
+            channels = alerts.notifier_status()
+            st.markdown("#### Canali di notifica")
+            e1, e2 = st.columns(2)
+            for column, channel in zip((e1, e2), channels):
+                column.markdown(f"**{channel.name}** · {'Configurato' if channel.configured else 'Non configurato'}")
+            for channel in channels:
+                if not channel.configured:
+                    st.caption(f"{channel.name}: imposta {', '.join(channel.missing_settings)} nel file .env "
+                               f"(o nei Secrets di Streamlit Cloud) e riavvia l'applicazione.")
 
-        readiness = alerts.readiness(ctx)
-        st.markdown("#### Stato dell'invio")
-        if readiness.can_send:
-            st.success(f"Pronto per l'invio: {readiness.n_alerts} scadenze in soglia, "
-                       f"{readiness.pending} invii in attesa verso i destinatari raggiungibili.")
-        else:
-            for reason in readiness.blockers:
-                st.warning(reason)
-        for note in readiness.warnings:
-            st.info(note)
+            readiness = alerts.readiness(ctx)
+            st.markdown("#### Stato dell'invio")
+            if readiness.can_send:
+                st.success(f"Pronto per l'invio: {readiness.n_alerts} scadenze in soglia, "
+                           f"{readiness.pending} invii in attesa verso i destinatari raggiungibili.")
+            else:
+                for reason in readiness.blockers:
+                    st.warning(reason)
+            for note in readiness.warnings:
+                st.info(note)
 
         # The button is never disabled: a click always answers, either by sending or by explaining why nothing is sent.
-        if st.button("Invia avvisi", icon=":material/send:", type="primary", use_container_width=True):
+        if can(Permission.ALERTS_SEND) and st.button("Invia avvisi", icon=":material/send:", type="primary",
+                                                      use_container_width=True):
             try:
                 with st.spinner("Invio degli avvisi in corso…"):      # ephemeral: gone as soon as the dispatch ends
                     sent = alerts.send_alerts(ctx)
@@ -706,52 +830,17 @@ def render_ui():
             df = pd.DataFrame([{"Data scadenza": d.due_date, "Obbligo": d.description, "Modulo": d.module_id,
                                 "Documento": d.source_document, "Pagina": d.source_page} for d in kpis.deadlines])
             st.dataframe(df, use_container_width=True, hide_index=True)
-            if st.button("Svuota registro scadenze", icon=":material/delete_forever:", use_container_width=True, key="btn_clear_deadlines"):
+            if can(Permission.DEADLINES_CLEAR) and st.button(
+                    "Svuota registro scadenze", icon=":material/delete_forever:", use_container_width=True,
+                    key="btn_clear_deadlines"):
                 n_removed = clear_registry(ctx)
                 ss.last_dispatch_result = None
                 ss.flash_msg = f"Registro scadenze svuotato · {n_removed} scadenze rimosse."
                 st.rerun()
         else:
             st.info("Nessuna scadenza attiva nel database.")
-        st.divider()
-        st.markdown("#### Destinatari")
-        r1, r2 = st.columns([2, 1])
-        with r1:
-            address = st.text_input("Email o numero di telefono", key="new_alert_addr")
-        with r2:
-            channel = st.selectbox("Canale", ["email", "sms"], key="new_alert_ch")
-        if st.button("Aggiungi destinatario", icon=":material/person_add:", use_container_width=True):
-            try:
-                alerts.add_recipient(ctx, channel, address)
-            except InvalidRecipient as exc:
-                st.warning(str(exc))
-            else:
-                st.success("Destinatario aggiunto.")
-                st.rerun()
-        recipients = alerts.list_recipients(ctx)
-        if recipients:
-            st.dataframe(pd.DataFrame([{"Canale": r["channel"].upper(), "Destinatario": r["address"]} for r in recipients]), use_container_width=True, hide_index=True)
-            c_sel_rec, c_del_rec, c_clear_rec = st.columns([2.5, 1.2, 1.3], gap="small")
-            with c_sel_rec:
-                target_rec_id = st.selectbox(
-                    "Seleziona destinatario da rimuovere",
-                    options=[r["id"] for r in recipients],
-                    format_func=lambda rid: next(f"[{r['channel'].upper()}] {r['address']}" for r in recipients if r["id"] == rid),
-                    key="sel_remove_recipient",
-                    label_visibility="collapsed",
-                )
-            with c_del_rec:
-                if st.button("Rimuovi destinatario", icon=":material/delete:", use_container_width=True, key="btn_remove_recipient"):
-                    if target_rec_id and alerts.remove_recipient(ctx, target_rec_id):
-                        st.toast("Destinatario rimosso con successo.")
-                        st.rerun()
-            with c_clear_rec:
-                if st.button("Svuota tutti i destinatari", icon=":material/delete_forever:", use_container_width=True, key="btn_clear_all_recipients"):
-                    count = alerts.clear_recipients(ctx)
-                    st.toast(f"Tutti i destinatari sono stati rimossi ({count}).")
-                    st.rerun()
-        else:
-            st.info("Nessun destinatario configurato.")
+        if can(Permission.ALERTS_READ):
+            _render_recipients(ctx, can(Permission.RECIPIENTS_MANAGE))
 
 
 if __name__ == "__main__":

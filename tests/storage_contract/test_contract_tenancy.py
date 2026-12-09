@@ -17,7 +17,8 @@ REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protoc
                 "jobs": protocols.JobRepository, "users": protocols.UserDirectory,
                 "profiles": protocols.ProfileRepository, "conversations": protocols.ConversationRepository,
                 "recipients": protocols.RecipientRepository, "alert_log": protocols.AlertLogRepository,
-                "outbox": protocols.AlertOutboxRepository}
+                "outbox": protocols.AlertOutboxRepository,
+                "kpis": protocols.KpiSnapshotRepository}
 SENT = ("2027-01-31", 30, "email", "a@b.it")          # the logged key of the seeded deadline
 
 
@@ -108,6 +109,9 @@ CALLS = {
     "outbox.claim": (lambda r, s, t: r.outbox.claim([_claimed_key(s)], stale_after_seconds=900, tenant_id=t),
                      lambda got: got.claimed != () and got.abandoned == ()),
     "outbox.finish": (lambda r, s, t: r.outbox.finish(s.claim, DeliveryState.SENT, tenant_id=t), 0),
+    # observing "the figures" as another tenant writes that tenant's own month and leaves this one unchanged
+    "kpis.record": (lambda r, s, t: r.kpis.record("2026-11-30", active=9, overdue=9, due_soon=0, tenant_id=t), None),
+    "kpis.get": (lambda r, s, t: r.kpis.get("2026-11", tenant_id=t), None),
 }
 
 
@@ -125,6 +129,7 @@ def _seed(backend, tenant):
     r.conversations.add_messages(conversation, [("user", "domanda")], tenant_id=tenant)
     recipient = r.recipients.add("email", "a@b.it", tenant_id=tenant).recipient_id
     r.alert_log.record(f"dl-{doc}", *SENT, "sent", tenant_id=tenant)
+    r.kpis.record("2026-11-15", active=1, overdue=0, due_soon=1, tenant_id=tenant)
     seeded = SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job, conversation=conversation,
                              recipient=recipient)
     seeded.claim = r.outbox.claim([_claimed_key(seeded)], stale_after_seconds=900, tenant_id=tenant).token
@@ -138,7 +143,7 @@ def _snapshot(backend, s, tenant):
             r.deadlines.list_active(tenant_id=tenant), r.jobs.get(s.job, tenant_id=tenant), r.profiles.get(tenant_id=tenant),
             r.conversations.list_messages(s.conversation, tenant_id=tenant), r.recipients.list_active(tenant_id=tenant),
             r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=tenant),
-            r.outbox.unavailable([_claimed_key(s)], tenant_id=tenant))
+            r.outbox.unavailable([_claimed_key(s)], tenant_id=tenant), r.kpis.get("2026-11", tenant_id=tenant))
 
 
 @pytest.mark.offline
@@ -167,7 +172,8 @@ def test_none_tenant_resolves_to_the_default_tenant_on_every_method(backend, met
         assert backend.repos.documents.add(s.user, "n.pdf").tenant_id == "casa"
         return
     got = call(backend.repos, s, None)
-    if method in ("documents.get", "extractions.load_result", "jobs.get", "profiles.get", "conversations.get"):
+    if method in ("documents.get", "extractions.load_result", "jobs.get", "profiles.get", "conversations.get",
+                  "kpis.get"):
         assert got is not None
     if method.endswith(("list_documents", "get_pages", "list_schemas", "list_events", "list_active", "list_jobs",
                         "list_messages")):

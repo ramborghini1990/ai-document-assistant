@@ -303,6 +303,8 @@ BOUND_CALLS = {
     "outbox.unavailable": lambda r: r.outbox.unavailable([AlertKey(*SENT)], tenant_id="t"),
     "outbox.claim": lambda r: r.outbox.claim([AlertKey(*SENT)], stale_after_seconds=1, tenant_id="t"),
     "outbox.finish": lambda r: r.outbox.finish("token", DeliveryState.SENT, tenant_id="t"),
+    "kpis.record": lambda r: r.kpis.record("2026-11-30", active=1, overdue=0, due_soon=0, tenant_id="t"),
+    "kpis.get": lambda r: r.kpis.get("2026-11", tenant_id="t"),
 }
 
 
@@ -327,7 +329,7 @@ PAIRS = {"DocumentRepository": "documents", "ExtractionRepository": "extractions
          "DeadlineRepository": "deadlines", "JobRepository": "jobs", "UserDirectory": "users",
          "ProfileRepository": "profiles", "ConversationRepository": "conversations",
          "RecipientRepository": "recipients", "AlertLogRepository": "alert_log",
-         "AlertOutboxRepository": "outbox"}
+         "AlertOutboxRepository": "outbox", "KpiSnapshotRepository": "kpis"}
 
 
 def _methods(cls):

@@ -3,6 +3,7 @@ on the isolated database, without touching a model or the network."""
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 APP = Path(__file__).resolve().parent.parent / "app" / "ui" / "streamlit_app.py"
@@ -13,6 +14,15 @@ PAGES = [
     ":material/analytics:  Estrazione & Revisione",
     ":material/notifications_active:  Avvisi",
 ]
+
+
+@pytest.fixture(autouse=True)
+def local_mode(monkeypatch):
+    """These flows run as the local single-machine install; signing in is covered by `test_ui_auth.py` (ADR 0013)."""
+    monkeypatch.setenv("AUTH_MODE", "headers")
+    st.cache_resource.clear()
+    yield
+    st.cache_resource.clear()
 
 
 def _text(at: AppTest) -> str:

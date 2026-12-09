@@ -19,3 +19,6 @@ CLAUDE.local.md
 # Tool caches
 .mypy_cache/
 .ruff_cache/
+
+# OIDC client secret and cookie secret of the web UI (ADR 0013)
+.streamlit/secrets.toml

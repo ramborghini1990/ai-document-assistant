@@ -59,6 +59,8 @@ def snapshot(**overrides):
                           "threshold_days": 7, "channel": "email", "recipient": "a@b.it", "status": "sent",
                           "claim_token": "tok-1", "claimed_at": STAMP, "attempts": 1, "last_error": None,
                           "created_at": STAMP, "updated_at": STAMP}],
+        "kpi_snapshots": [{"tenant_id": "a", "month": "2026-11", "taken_on": "2026-11-30", "active_count": 3,
+                           "overdue_count": 1, "due_soon_count": 2}],
     }
     base.update(overrides)
     return base
@@ -88,7 +90,7 @@ def test_tables_are_ordered_parents_first():
     assert [t.name for t in mp.TABLES] == [
         "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
         "deadlines", "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log",
-        "alert_outbox"]
+        "alert_outbox", "kpi_snapshots"]
 
 
 @pytest.mark.offline

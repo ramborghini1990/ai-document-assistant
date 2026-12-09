@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Callable, Optional
 
+from app.domain.auth import Principal
 from app.services.ports import AnswerGenerator, DocumentLoader, Embedder, ExtractFn, JobQueue, UploadStaging, VectorIndex
 from app.storage.factory import Repositories
 from app.storage.protocols import TenantDirectory
@@ -12,8 +13,8 @@ from app.storage.protocols import TenantDirectory
 
 @dataclass(frozen=True)
 class ServiceContext:
-    """`tenant_id=None` means the configured default tenant (ADR-012). `reviewer_id` is the audit identity: it
-    defaults to `user_id`, an anonymous per-session id that stands in until SSO / RBAC exists (Phase 2)."""
+    """`tenant_id=None` means the configured default tenant (ADR-012). `reviewer_id` is the audit identity: the
+    verified caller (`for_principal`), or in header mode an anonymous per-session id."""
 
     repos: Repositories
     loader: DocumentLoader
@@ -35,3 +36,9 @@ class ServiceContext:
 
     def for_user(self, user_id: str) -> "ServiceContext":
         return replace(self, user_id=user_id, reviewer_id=user_id)
+
+    def for_principal(self, principal: Principal) -> "ServiceContext":
+        """This context for one verified caller (ADR 0009, 0013). Roles stay with the `Principal`: the adapter checks
+        them, because worker jobs and the CLI run use-cases without any."""
+        return replace(self, tenant_id=principal.tenant_id, user_id=principal.user_id,
+                       reviewer_id=principal.reviewer_id)

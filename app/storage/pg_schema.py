@@ -55,7 +55,7 @@ _COUNT_RULE = "FOR SELECT USING (active AND current_setting('{setting}', true) =
 _PROTECTED: Tuple[str, ...] = (
     "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events", "deadlines",
     "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox",
-    "document_chunks")
+    "kpi_snapshots", "document_chunks")
 
 
 def _row_security() -> Tuple[str, ...]:
@@ -241,6 +241,15 @@ _TABLE_STATEMENTS: Tuple[str, ...] = (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE (tenant_id, deadline_id, due_date, threshold_days, channel, recipient)
+)""",
+    """CREATE TABLE IF NOT EXISTS kpi_snapshots (
+  tenant_id TEXT NOT NULL,
+  month TEXT NOT NULL,
+  taken_on TEXT COLLATE "C" NOT NULL,
+  active_count BIGINT NOT NULL,
+  overdue_count BIGINT NOT NULL,
+  due_soon_count BIGINT NOT NULL,
+  PRIMARY KEY (tenant_id, month)
 )""",
     "CREATE EXTENSION IF NOT EXISTS vector",
     """CREATE TABLE IF NOT EXISTS document_chunks (

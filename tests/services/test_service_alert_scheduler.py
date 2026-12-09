@@ -74,6 +74,52 @@ def test_all_tenants_dry_run_writes_nothing(sctx, monkeypatch):
     assert _statuses() == []
 
 
+def _snapshots():
+    with connection() as conn:
+        return [tuple(r) for r in conn.execute(
+            "SELECT tenant_id, taken_on, active_count FROM kpi_snapshots ORDER BY tenant_id")]
+
+
+@pytest.mark.offline
+def test_a_real_run_records_one_kpi_snapshot_per_tenant(sctx, mail):
+    _two_tenants(sctx)
+    alerts.dispatch_all_tenants(sctx, dry_run=False)
+    assert _snapshots() == [("alfa", "2026-12-02", 1), ("beta", "2026-12-02", 1)]
+
+
+@pytest.mark.offline
+def test_a_dry_run_or_a_run_told_not_to_records_no_snapshot(sctx, mail):
+    _two_tenants(sctx)
+    alerts.dispatch_all_tenants(sctx, dry_run=True)
+    alerts.dispatch_all_tenants(sctx, dry_run=False, record_kpis=False)
+    assert _snapshots() == []
+
+
+@pytest.mark.offline
+def test_the_one_tenant_run_follows_the_same_snapshot_rule(sctx, mail):
+    _two_tenants(sctx)
+    alfa = dataclasses.replace(sctx, tenant_id="alfa")
+    alerts.scheduled_dispatch(alfa, dry_run=True)
+    alerts.scheduled_dispatch(alfa, dry_run=False, record_kpis=False)
+    assert _snapshots() == []
+    alerts.scheduled_dispatch(alfa, dry_run=False)
+    assert _snapshots() == [("alfa", "2026-12-02", 1)]
+
+
+@pytest.mark.offline
+def test_a_snapshot_failure_does_not_stop_or_fail_the_alerts(sctx, mail, caplog):
+    _two_tenants(sctx)
+
+    class Broken:
+        def record(self, *args, **kwargs):
+            raise OSError("store unavailable")
+
+    broken = dataclasses.replace(sctx, repos=dataclasses.replace(sctx.repos, kpis=Broken()))
+    outcomes = alerts.dispatch_all_tenants(broken, dry_run=False)
+    assert [(o.tenant_id, o.stats["sent_email"], o.failed) for o in outcomes] == [("alfa", 1, False), ("beta", 1, False)]
+    assert caplog.text.count("kpi_snapshot_failed") == 2
+
+
 @pytest.mark.offline
 def test_one_failing_tenant_does_not_stop_the_others(sctx, mail, caplog):
     _two_tenants(sctx)
@@ -139,6 +185,24 @@ def test_cli_all_tenants_runs_every_tenant(sctx, mail, monkeypatch, caplog):
 
 
 @pytest.mark.offline
+@pytest.mark.parametrize("scope,tenants", [(("--all-tenants",), ["alfa", "beta"]), (("--tenant", "beta"), ["beta"])])
+def test_cli_run_records_snapshots_for_the_tenants_it_serves(sctx, mail, monkeypatch, scope, tenants):
+    _two_tenants(sctx)
+    _cli(monkeypatch, *scope)
+    assert [row[0] for row in _snapshots()] == tenants
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("arguments", [("--all-tenants", "--today", "2026-12-02"), ("--tenant", "beta", "--today", "2026-12-02"),
+                                       ("--all-tenants", "--dry-run"), ("--tenant", "beta", "--dry-run")])
+def test_cli_with_a_chosen_date_or_dry_run_records_no_snapshot(sctx, mail, monkeypatch, arguments):
+    """`--today` is a test override: today's counts must never be filed under a chosen month."""
+    _two_tenants(sctx)
+    _cli(monkeypatch, *arguments)
+    assert _snapshots() == []
+
+
+@pytest.mark.offline
 def test_cli_all_tenants_and_tenant_are_exclusive(monkeypatch, capsys):
     monkeypatch.setattr(cli, "ensure_schema", lambda: pytest.fail("the run started"))
     with pytest.raises(SystemExit) as stop:
@@ -150,7 +214,7 @@ def test_cli_all_tenants_and_tenant_are_exclusive(monkeypatch, capsys):
 def test_cli_exits_non_zero_when_a_tenant_fails(sctx, monkeypatch, caplog):
     _two_tenants(sctx)
 
-    def broken(ctx, *, dry_run):
+    def broken(ctx, *, dry_run, record_kpis):
         raise OSError("store unavailable")
 
     monkeypatch.setattr(alerts, "scheduled_dispatch", broken)

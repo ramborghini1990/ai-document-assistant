@@ -119,6 +119,13 @@ def list_workspace(ctx: ServiceContext, document_ids: Sequence[str]) -> List[Doc
     return out
 
 
+def workspace(ctx: ServiceContext, session_ids: Sequence[str], *, whole_archive: bool) -> List[DocumentRef]:
+    """What a UI session works on: the documents it uploaded, or, for a caller that cannot upload and so has none of its
+    own, every live document of the tenant (ADR 0013). The adapter says which, from the caller's role."""
+    ids = [d.document_id for d in list_tenant_documents(ctx)] if whole_archive else session_ids
+    return list_workspace(ctx, ids)
+
+
 def list_tenant_documents(ctx: ServiceContext) -> List[StoredDocument]:
     """Every live document of the tenant (cheap: no page text, no index call). The only tenant-wide listing: every
     other use-case takes an explicit id list, and an adapter decides how the caller names its documents."""

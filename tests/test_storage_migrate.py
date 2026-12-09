@@ -72,7 +72,7 @@ class FakeTarget:
 
     def fetch(self, table, wanted):
         assert self.database.has_schema, "reading a table that does not exist"
-        key = "tenant_id" if table == "company_profile" else "id"               # one profile per tenant
+        key = "tenant_id" if table in ("company_profile", "kpi_snapshots") else "id"     # keyed by tenant
         scope = {"alert_recipients": "tenant_id", "alert_log": "deadline_id", "alert_outbox": "deadline_id"}.get(table)
         return [dict(r) for r in self.tables.get(table, [])
                 if r.get(key) in wanted.ids or r.get("document_id") in wanted.document_ids
@@ -103,6 +103,7 @@ def seed(filename="segreto.pdf"):
     repos.recipients.add("email", "riservato@example.com", tenant_id="a")
     repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "riservato@example.com", "sent", tenant_id="a")
     repos.outbox.enqueue([AlertKey("dl-1", "2027-01-31", 30, "email", "riservato@example.com")], tenant_id="a")
+    repos.kpis.record("2026-11-30", active=1, overdue=0, due_soon=1, tenant_id="a")
     return repos, user, doc
 
 

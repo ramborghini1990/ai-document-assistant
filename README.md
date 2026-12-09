@@ -236,6 +236,32 @@ python -m streamlit run app/main.py
 ```
 Open your browser at `http://localhost:8501`.
 
+The UI signs users in (`docs/adr/0013-ui-authentication-and-rbac.md`) and uses the `AUTH_*` settings of the API (table
+under "API authentication and roles"). **It does not open without them**; on a single machine with SQLite set
+`AUTH_MODE=headers` in `.env` (no sign-in, every permission).
+
+With `AUTH_MODE=jwt` a user can always paste an access token. For a sign-in button, create `.streamlit/secrets.toml`
+(git-ignored, never commit it) for your OIDC provider, for example Keycloak or Auth0:
+
+```toml
+[auth]
+redirect_uri = "http://localhost:8501/oauth2callback"   # register the same URL at the provider
+cookie_secret = "<long random string>"
+client_id = "<client id>"
+client_secret = "<client secret>"
+server_metadata_url = "https://idp.example/realms/acme/.well-known/openid-configuration"
+expose_tokens = ["access", "id"]
+```
+
+The access token must carry `AUTH_AUDIENCE` in `aud`, plus the tenant and role claims; configure the provider to add
+them (some providers also need the API named in the request, see their documentation on `audience`). If your provider
+issues opaque access tokens, set `AUTH_UI_ID_TOKEN_AUDIENCE` to the client id and put the claims in the ID token. A
+session ends when the token expires. Roles decide what each page offers; `auditor` and `viewer` see every document of
+their company and change nothing.
+
+The three deadline cards on **Avvisi** show the change since the last observation of the previous month, once one exists
+(`docs/adr/0014-kpi-monthly-snapshots.md`).
+
 ### 2. Run Daily Scheduled Deadline Scanner (CLI)
 To run the automated alert scanner directly from the command line:
 ```bash
@@ -367,20 +393,24 @@ docker compose ps          # wait until every service is "healthy"
 ```
 
 The UI is at `http://127.0.0.1:8501`, the API at `http://127.0.0.1:8000/v1` (docs at `/docs`).
-**The API verifies bearer tokens; the UI has no authentication** and neither has TLS. Both are published on localhost
-only; do not expose them without TLS, and the UI not without an authenticating gateway. PostgreSQL and Redis are
-reachable only inside the compose network.
+The API and the UI verify tokens; **neither has TLS**. Both are published on localhost only; do not expose them without
+TLS. PostgreSQL and Redis are reachable only inside the compose network.
 
 The stack uses PostgreSQL, so `AUTH_MODE=headers` is refused: set `AUTH_ISSUER`, `AUTH_AUDIENCE` and a key source in
 `.env` (table under "API authentication and roles"). Without them the `api` service does not become healthy and `ui`
 and `worker` do not start. For a key file, mount it with a `docker-compose.override.yml` next to the compose file and
-set `AUTH_PUBLIC_KEY_FILE=/etc/platform/auth_public.pem`:
+set `AUTH_PUBLIC_KEY_FILE=/etc/platform/auth_public.pem`. The same file mounts the UI's `secrets.toml` if you use the
+sign-in button (it is not part of the image):
 
 ```yaml
 services:
   api:
     volumes:
       - ./auth_public.pem:/etc/platform/auth_public.pem:ro
+  ui:
+    volumes:
+      - ./auth_public.pem:/etc/platform/auth_public.pem:ro
+      - ./.streamlit/secrets.toml:/app/.streamlit/secrets.toml:ro
 ```
 
 Set in `.env` (compose reads it, and passes every other application setting in it to `ui`, `api`, `worker` and
@@ -392,7 +422,7 @@ Set in `.env` (compose reads it, and passes every other application setting in i
 | `POSTGRES_APP_PASSWORD` | none, **required** | Password of the role the application connects as. Use a different one. To change it later, run the role script again (below) |
 | `POSTGRES_APP_USER` | `document_app` | That role (letters, digits, `_`); must differ from `POSTGRES_USER` |
 | `GEMINI_API_KEY` | none | Needed for every model call |
-| `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AUTH_PUBLIC_KEY_FILE` | none, **required** | How the API verifies tokens; the other `AUTH_*` settings are optional |
+| `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AUTH_PUBLIC_KEY_FILE` | none, **required** | How the API and the UI verify tokens; the other `AUTH_*` settings are optional |
 | `POSTGRES_USER` / `POSTGRES_DB` | `app` / `app` | Database administrator and database name (letters, digits, `_`) |
 | `BIND_ADDRESS` | `127.0.0.1` | Host address the UI and API ports are published on |
 | `UI_PORT` / `API_PORT` | `8501` / `8000` | Published host ports |
@@ -539,10 +569,9 @@ tests/test_ui_theme.py::test_page_header_shows_official_slogan_and_escapes_tenan
 ### Current Architecture Limitations (MVP Scope)
 * **Single Shared Chroma Collection (SQLite installs):** Vector chunks reside in one persistent Chroma collection filtered at query time by the session's document ids, without a tenant. PostgreSQL installs keep tenant-scoped vectors (`pgvector`).
 * **No re-indexing yet:** documents without vectors in `pgvector` must be uploaded again.
-* **No UI authentication:** The API verifies bearer tokens and roles; the Streamlit UI and the command line tools do not, and the UI runs under the default tenant. Header mode (`AUTH_MODE=headers`) verifies nothing.
+* **Command line tools are unauthenticated:** The API and the UI verify tokens and roles; the command line tools do not. Header mode (`AUTH_MODE=headers`) verifies nothing.
 * **Embedding Batch Size:** Large documents (>100 pages) require external chunk batching during embedding to avoid single-call payload limits.
 
 ### Planned V2 Enhancements
 * **FastAPI Backend Migration:** Decouple Streamlit to consume an asynchronous FastAPI REST/WebSocket backend.
-* **UI Sign-In:** Bring the API's token authentication to the UI.
 * **Chunk Batching & Context Pagination:** Implement adaptive sub-batching during embedding and multi-page chunk merging for documents exceeding 300 pages.

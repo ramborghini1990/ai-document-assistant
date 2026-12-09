@@ -23,6 +23,7 @@ HUB, _PROFILE, CHAT, EXTRACT, ALERTS = [
 def app(ctx, upload, monkeypatch):
     """A running app whose session already owns one uploaded document (ingested through the service)."""
     st.cache_resource.clear()                                   # the cached context of earlier runs must not leak in
+    monkeypatch.setenv("AUTH_MODE", "headers")                  # the local install; roles: test_service_ui_roles.py
     monkeypatch.setattr("app.services.bootstrap.build_default_context", lambda: ctx)
     doc = upload("a.pdf", "alfa")
     at = AppTest.from_file(str(APP), default_timeout=120)

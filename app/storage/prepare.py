@@ -48,6 +48,39 @@ def list_limit(value: object) -> int:
     return value
 
 
+def observation_day(value: object) -> str:
+    """Exactly `YYYY-MM-DD` and a real calendar date."""
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    raise ValueError("kpi_snapshot.taken_on must be an ISO date YYYY-MM-DD")
+
+
+def month(value: object) -> str:
+    """Exactly `YYYY-MM` and a real month."""
+    if isinstance(value, str) and len(value) == 7:
+        try:
+            if date.fromisoformat(f"{value}-01").isoformat() == f"{value}-01":
+                return value
+        except ValueError:
+            pass
+    raise ValueError("kpi_snapshot.month must be written YYYY-MM")
+
+
+def kpi_snapshot(taken_on: object, active: object, overdue: object, due_soon: object) -> Tuple[str, str, int, int, int]:
+    """(month, taken_on, active, overdue, due_soon). The month is the one the observation day falls in."""
+    day = observation_day(taken_on)
+    counts: List[int] = []
+    for name, value in (("active", active), ("overdue", overdue), ("due_soon", due_soon)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"kpi_snapshot.{name} must be a non-negative int")
+        counts.append(value)
+    return day[:7], day, counts[0], counts[1], counts[2]
+
+
 def profile(company_name: str, vat_number: str, address: str, rsga_name: str,
             technical_director: str) -> Tuple[str, str, str, str, str]:
     """The five profile values, unchanged. Blank is a value; anything but text is rejected."""

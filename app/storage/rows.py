@@ -10,7 +10,7 @@ from app.domain.alerts import AlertKey
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue, Record
 from app.storage.protocols import (ChunkMatch, ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
-                                   StoredMessage, StoredProfile, StoredRecipient)
+                                   StoredKpiSnapshot, StoredMessage, StoredProfile, StoredRecipient)
 
 DOCUMENT_COLUMNS = "id, tenant_id, user_id, filename, uploaded_at, removed_at"
 DEADLINE_COLUMNS = ("id, tenant_id, module_id, schema_name, field_name, description, due_date, thresholds, active, "
@@ -24,6 +24,7 @@ CONVERSATION_COLUMNS = "id, tenant_id, user_id, document_id, created_at"
 MESSAGE_COLUMNS = "id, tenant_id, conversation_id, role, content, created_at"
 RECIPIENT_COLUMNS = "id, tenant_id, channel, address, active"
 ALERT_KEY_COLUMNS = "deadline_id, due_date, threshold_days, channel, recipient"
+KPI_COLUMNS = "tenant_id, month, taken_on, active_count, overdue_count, due_soon_count"
 
 
 class Row(Protocol):
@@ -58,6 +59,13 @@ def to_profile(row: Row) -> StoredProfile:
         tenant_id=str(row["tenant_id"]), company_name=str(row["company_name"]), vat_number=_text(row["vat_number"]),
         address=_text(row["address"]), rsga_name=_text(row["rsga_name"]),
         technical_director=_text(row["technical_director"]), updated_at=_text(row["updated_at"]),
+    )
+
+
+def to_kpi_snapshot(row: Row) -> StoredKpiSnapshot:
+    return StoredKpiSnapshot(
+        tenant_id=str(row["tenant_id"]), month=str(row["month"]), taken_on=str(row["taken_on"]),
+        active=int(row["active_count"]), overdue=int(row["overdue_count"]), due_soon=int(row["due_soon_count"]),
     )
 
 

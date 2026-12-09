@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Mapping, Optional, Tuple
 
 from app.storage.protocols import StoredDeadline, StoredJob
@@ -60,6 +60,24 @@ class DashboardKpis:
     overdue: int
     due_soon: int
     deadlines: Tuple[StoredDeadline, ...]
+
+
+@dataclass(frozen=True)
+class KpiTrend:
+    """Today's counts minus those observed on `since`, a day of the previous calendar month."""
+
+    since: date
+    active: int
+    overdue: int
+    due_soon: int
+
+
+@dataclass(frozen=True)
+class DeadlineOverview:
+    """The Avvisi cards. `trend` is None when there is nothing to compare with."""
+
+    kpis: DashboardKpis
+    trend: Optional[KpiTrend]
 
 
 @dataclass(frozen=True)
