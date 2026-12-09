@@ -1,5 +1,11 @@
 # Architecture Decision Records (DECISIONS.md)
 
+> **Frozen at v2.6. This file is no longer updated; `docs/adr/` is the source of truth** (ADR `0001`–`0017` at v2.7).
+> The numbers here (ADR-001…012) are an older, separate series: they are **not** the `docs/adr/` numbers. For example
+> ADR-009 here (alert deduplication) is not `docs/adr/0009` (authentication and roles); its follow-up is
+> `docs/adr/0012`. Figures below, such as test counts, are those of v2.6. For the current baseline see `CLAUDE.md` §1
+> and `python check_health.py`.
+
 This document records the key architectural and technical decisions made for the **inambiente · Document Intelligence & Compliance Platform** (`ai-document-assistant`) from Phase 0 through v2.6 (Phase 1 MVP completion and Phase 2 preparation).
 
 ---
@@ -90,7 +96,7 @@ This document records the key architectural and technical decisions made for the
 - **Date:** 2026-10-14
 - **Status:** Accepted
 - **Context:** Automated tests must never touch the production `assistant.db`, hit the live Gemini API, or allow silent regressions across 10 schemas.
-- **Decision:** Enforce an autouse `isolated_database` fixture (`tests/conftest.py`) redirecting `ASSISTANT_DB_PATH`, inject offline fakes (`extract_fn=`), and require `python check_health.py` (schema registry load + routing smoke test + DB init + 169 pytest cases) to exit 0 before any task is complete.
+- **Decision:** Enforce an autouse `isolated_database` fixture (`tests/conftest.py`) redirecting `ASSISTANT_DB_PATH`, inject offline fakes (`extract_fn=`), and require `python check_health.py` (schema registry load + routing smoke test + DB init + the full offline pytest suite, 169 cases at v2.6) to exit 0 before any task is complete.
 - **Alternatives considered:** Testing against live APIs or shared local DBs -> rejected due to cost, flakiness, and data corruption risks.
 - **Consequences:** Fast (<4s), deterministic, 100% offline verification suite. Root-level `test_*.py` scripts are strictly excluded from the automated gate.
 - **Review trigger:** When adding `tests/services/`, `tests/api/`, and `tests/golden/` in Phases 2 and 3.

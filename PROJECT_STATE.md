@@ -1,7 +1,7 @@
 # Project State Tracking — Modular Platform Architecture (v2.7)
-- **Architecture Phase:** Phase 1 of 3 (Advanced/Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB), ~95% complete — see *Strategic Architecture Roadmap* below.
+- **Architecture Phase:** Phase 1 of 3 done (Feature-Complete MVP — Streamlit + SQLite + Local ChromaDB). **Phase 2 is active** (FastAPI + jobs + PostgreSQL; ADRs `0001`–`0017` in `docs/adr/`) — see *Strategic Architecture Roadmap* below.
 ## Current Status
-- **Current Milestone:** Phase 2 hybrid retrieval, BM25 + dense vectors with RRF (ADR 0017) done, after hierarchical child records for permit conditions (ADR 0016), adaptive embedding batches and large-document RAG (ADR 0015), UI sign-in and roles (ADR 0013) and the monthly KPI trend (ADR 0014). Open: tenant in Chroma (SQLite installs), a test of the OIDC redirect against a real provider, chunks indexed before ADR 0015 are not merged until uploaded again.
+- **Current Milestone:** Phase 2 hybrid retrieval, BM25 + dense vectors with RRF (ADR 0017) done, after hierarchical child records for permit conditions (ADR 0016), adaptive embedding batches and large-document RAG (ADR 0015), UI sign-in and roles (ADR 0013) and the monthly KPI trend (ADR 0014). Open items: the list under *Phase 2* in the roadmap below (same as `CLAUDE.md` §1).
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
 - **Test Suite Status:** 2914/2914 offline Pytest tests passing and mypy strict clean (116 files), verified via `python check_health.py`. The opt-in live contract suite was last run in full on 2026-12-09 against `pgvector/pgvector:pg16` (1099 tests, before ADR 0017); for ADR 0017 its three changed files were rerun (182 passed), not the whole suite in one pass.
@@ -297,7 +297,13 @@
 - **Hybrid Retrieval Engine:** Combine BM25 keyword matching with dense vector retrieval (Hybrid Search) for high-precision retrieval of legal articles and EER codes.
 - **Internal Compliance & Regulatory Database:** Dedicated repository storing company authorizations, past audits, and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground-truth for all extractions and calculations.
 - **Access Control & Telemetry:** Role-Based Access Control (RSGA / Technical Director / Auditor), SSO/LDAP integration, Prometheus metrics, and automated daily expiry daemon digests.
-- **Next priorities (set 2026-12-08):** alert outbox and per-tenant scheduler, ADR-009 in `DECISIONS.md` (API authentication / RBAC done, ADR 0009; PostgreSQL row-level security done, ADR 0010; concurrency done, ADR 0011; UI sign-in done, ADR 0013; direct LDAP is not built, it goes through the OIDC provider).
+- **Next priorities (set 2026-12-08): done.** Alert outbox and per-tenant scheduler: ADR 0012. The "ADR-009 in `DECISIONS.md`" item is closed without an edit there: that file is frozen at v2.6 and `docs/adr/` is the source of truth. Also done: API authentication / RBAC (ADR 0009), PostgreSQL row-level security (ADR 0010), concurrency (ADR 0011), UI sign-in (ADR 0013). Direct LDAP is not built; it goes through the OIDC provider.
+- **Open items (CLAUDE.md §1, 2026-12-09):**
+  - Tenant in Chroma (SQLite installs).
+  - The OIDC redirect has not been tried with a real provider.
+  - No command to requeue an `unknown` alert delivery.
+  - Chunks indexed before ADR 0015 are not merged until uploaded again.
+  - The latency of the hybrid lexical scan (ADR 0017) is unmeasured.
 
 ### 🔵 PHASE 3: Sovereign — Fully On-Premises GPU Architecture (12 Months)
 - **Zero Document Egress (Data Sovereignty):** 100% offline, on-premises deployment with 0 external tokens escaping the enterprise perimeter.

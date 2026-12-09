@@ -1,13 +1,19 @@
 # IDEAS — Parking Lot (ai-document-assistant)
 
-قانون: هر ایده جدیدی که وسط کار به ذهنم می‌رسد، به جای تغییر دادن تسک فعلی، اینجا ثبت می‌شود تا در بررسی ماهانه یا برنامه‌ریزی اسپرینت بعدی بررسی شود.
+Rule: a new idea that comes up in the middle of a task is recorded here instead of changing the current task, so it can be reviewed at the monthly review or the next sprint planning.
 
 ---
 
-## ایده‌های در انتظار بررسی
+## Ideas pending review
 
-| تاریخ | ایده | چرا مهم است؟ | سایز تقریبی (S/M/L) |
-| :--- | :--- | :--- | :--- |
-| 2026-11-24 | جستجوی ترکیبی (BM25 + Dense) + Re-ranking در RAG | افزایش دقت روی کدهای دقیق مثل EER و پلاک خودرو | M |
-| 2026-11-24 | تفکیک `prescrizioni_con_scadenza` به Child Schema | اتصال مستقیم مهلت‌های مجوزها به رادار سررسیدها | M |
-| 2026-11-24 | انتقال تسک‌های سنگین استخراج به پس‌زمینه (Async) | جلوگیری از قفل شدن UI هنگام آپلود فایل‌های زیاد | L |
+_None at the moment._
+
+---
+
+## Done
+
+| Date added | Idea | Why it matters | Rough size (S/M/L) | Done | Where and what was built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-11-24 | Hybrid search (BM25 + dense) + re-ranking in RAG | Higher accuracy on exact codes such as EER codes and vehicle plates | M | 2026-12-09 | ADR 0017: BM25 + dense vectors fused with RRF, with identifiers recognised by shape (EER codes, `number/year`, ...). Not built: a separate re-ranking model; vehicle plates are not among the recognised shapes. |
+| 2026-11-24 | Split `prescrizioni_con_scadenza` into a child schema | Link the deadlines of permit conditions directly to the deadline radar | M | 2026-12-09 | ADR 0016: hierarchical child records, one record and one deadline per permit condition. |
+| 2026-11-24 | Move heavy extraction tasks to the background (async) | Stop the UI from freezing when many files are uploaded | L | 2026-12-02 | ADR 0003: background jobs (`worker/`, Celery + Redis) and `/v1/jobs` endpoints for ingestion and extraction. Not done: the Streamlit UI does not submit jobs and still runs ingestion and extraction in its own process. |

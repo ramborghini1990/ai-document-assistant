@@ -41,7 +41,9 @@ app/extraction/ app/alerts/ app/reporting/ app/rag/      domain (pure)
 app/domain/                     typed models (frozen dataclasses, stdlib only, import nothing from app/)
 app/storage/                    repositories (SQLite default, PostgreSQL via DATABASE_URL)
 app/auth/                       bearer token verification (the ONLY place `jwt` is imported)
-app/ai/providers/               model access (the ONLY place a model SDK/HTTP client is imported)
+app/ai/providers/               model access: PLANNED (Phase 3), does not exist yet. Target rule: the ONLY place a
+                                model SDK/HTTP client is imported. Today `app/ai/gemini.py` and `app/rag/embeddings.py`
+                                import `google.genai` (known debt); services reach them through `app/services/adapters.py`.
 schemas/*.json                  domain configuration (fields, routing, alerts, layout, analytics)
 ```
 - A loop over records, a date diff, a DB/vector call or a model call in `app/ui/` or a router = bug.
@@ -55,7 +57,7 @@ schemas/*.json                  domain configuration (fields, routing, alerts, l
 | Parsing of numbers/dates/codes | `app/extraction/normalizer.py` (single implementation) |
 | Orchestration / use-case | `app/services/` |
 | Persistence | `app/storage/` (scoped connections, `?` params, UUID ids, ISO dates) |
-| Model calls | `app/ai/providers/` behind the Protocols in `base.py` |
+| Model calls | Today: `app/ai/gemini.py`, behind the ports/adapters in `app/services/`. Phase 3 (planned): `app/ai/providers/` behind the Protocols in `base.py` |
 | Exports | `app/reporting/*` (layout from `SchemaDef.layout`, scope via `resolve_scope`) |
 
 ## 5. Contracts that never change silently (ask first)

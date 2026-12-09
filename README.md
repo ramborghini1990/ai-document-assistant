@@ -500,78 +500,41 @@ python check_health.py
 All core logic, schema registries, deterministic calculators, database models, scoped exporters, batch pipelines, and alert systems are verified offline via Pytest:
 
 ```bash
-pytest -v -p no:cacheprovider
+python -m pytest -q -p no:cacheprovider
 ```
 
-Sample output:
+Sample output (abridged; the full run takes several minutes):
 ```text
 ============================= test session starts =============================
-platform win32
+platform win32 -- Python 3.12.0, pytest-9.1.1, pluggy-1.6.0
 rootdir: D:\ai-document-assistant
 configfile: pytest.ini
 testpaths: tests
-plugins: anyio-4.15.1
-collected 45 items
+...
+tests\worker\test_worker_pool.py ....                                    [100%]
 
-tests/test_alerts.py::test_alert_engine_full PASSED                      [  2%]
-tests/test_alerts.py::test_scan_deadlines_max_overdue_days PASSED        [  4%]
-tests/test_alerts.py::test_dispatch_alerts_configured_mock PASSED        [  6%]
-tests/test_alerts.py::test_deactivate_all_deadlines_clears_registry PASSED [  8%]
-tests/test_alerts.py::test_recipient_deactivation_and_reactivation PASSED [ 11%]
-tests/test_config.py::test_default_config_values PASSED                  [ 13%]
-tests/test_config.py::test_dynamic_db_path PASSED                        [ 15%]
-tests/test_config.py::test_chunker_uses_config PASSED                    [ 17%]
-tests/test_database.py::test_database_lifecycle PASSED                   [ 20%]
-tests/test_database.py::test_company_profile PASSED                      [ 22%]
-tests/test_document_chat_context.py::test_build_document_structured_context_extracted_and_calculated PASSED [ 24%]
-tests/test_document_chat_context.py::test_build_document_structured_context_with_live_calculation PASSED [ 26%]
-tests/test_document_chat_context.py::test_build_document_structured_context_empty_and_edge_cases PASSED [ 28%]
-tests/test_document_chat_context.py::test_build_document_structured_context_multiple_records PASSED [ 31%]
-tests/test_document_chat_context.py::test_build_rag_prompt_with_structured_context_and_provenance_rules PASSED [ 33%]
-tests/test_document_chat_context.py::test_build_chat_structured_context_filters_active_documents_and_collects_guidelines PASSED [ 35%]
-tests/test_document_chat_context.py::test_build_chat_structured_context_edge_cases PASSED [ 37%]
-tests/test_pipeline.py::test_routing_is_deterministic_and_overridable_by_tiebreak PASSED [ 40%]
-tests/test_pipeline.py::test_batch_run_merge_idempotence_and_eviction PASSED [ 42%]
-tests/test_pipeline.py::test_stale_deadline_deactivated_when_record_changes PASSED [ 44%]
-tests/test_pipeline.py::test_unconfigured_notifier_is_not_logged_as_sent PASSED [ 46%]
-tests/test_pipeline.py::test_exporter_explains_unanalyzed_documents PASSED [ 48%]
-tests/test_platform_excel.py::test_platform_excel_4_sheets_structure PASSED [ 51%]
-tests/test_platform_excel.py::test_platform_excel_regulatory_authorization_sheet_title_and_columns PASSED [ 53%]
-tests/test_registry.py::test_schema_registry_loading PASSED              [ 55%]
-tests/test_registry.py::test_legacy_shim PASSED                          [ 57%]
-tests/test_registry.py::test_deterministic_calculators PASSED            [ 60%]
-tests/test_registry.py::test_compute_expiry_date_and_leap_year PASSED    [ 62%]
-tests/test_registry.py::test_date_and_field_normalizers PASSED           [ 64%]
-tests/test_registry.py::test_regulatory_authorization_layout_and_fields PASSED [ 66%]
-tests/test_registry.py::test_derived_dates_schema_validation PASSED      [ 68%]
-tests/test_registry.py::test_personnel_training_derived_dates_integration PASSED [ 71%]
-tests/test_registry.py::test_chat_guidelines_schema_validation PASSED    [ 73%]
-tests/test_reports.py::test_scoped_reporting_isolation PASSED            [ 75%]
-tests/test_reports.py::test_word_report_regulatory_authorization_sections_and_empty_safety PASSED [ 77%]
-tests/test_review.py::test_review_roundtrip PASSED                       [ 80%]
-tests/test_training_expiry.py::test_training_expiry_rules_and_leap_year PASSED [ 82%]
-tests/test_training_expiry.py::test_training_expiry_preserves_extracted_and_edited PASSED [ 84%]
-tests/test_training_expiry.py::test_training_expiry_integration_with_deadline_alerts PASSED [ 86%]
-tests/test_training_expiry.py::test_training_expiry_edge_cases_and_warnings PASSED [ 88%]
-tests/test_training_expiry.py::test_hr_training_certificate_schema_derived_dates PASSED [ 91%]
-tests/test_ui_theme.py::test_metric_cards_render_values_tone_and_escape_html PASSED [ 93%]
-tests/test_ui_theme.py::test_metric_delta_is_rendered_only_when_a_real_figure_is_supplied PASSED [ 95%]
-tests/test_ui_theme.py::test_injected_css_has_no_unresolved_placeholders PASSED [ 97%]
-tests/test_ui_theme.py::test_page_header_shows_official_slogan_and_escapes_tenant PASSED [100%]
-
-============================= 45 passed in 3.40s ==============================
+====================== 2914 passed in 474.92s (0:07:54) =======================
 ```
+
+The authoritative gate is `python check_health.py` (exit code 0): schema registry, database initialisation, this suite and `mypy --strict`. Tests that need a real PostgreSQL server are opt-in (`TEST_DATABASE_URL`, see `docs/adr/0008-pgvector-index.md`).
 
 ---
 
-## Known Limitations & Future Roadmap (V2)
+## Known Limitations & Roadmap
 
-### Current Architecture Limitations (MVP Scope)
+### Current Limitations
 * **Single Shared Chroma Collection (SQLite installs):** Vector chunks reside in one persistent Chroma collection filtered at query time by the session's document ids, without a tenant. PostgreSQL installs keep tenant-scoped vectors (`pgvector`).
-* **No re-indexing yet:** documents without vectors in `pgvector` must be uploaded again.
+* **No re-indexing command:** documents without vectors in `pgvector` must be uploaded again. The same applies to chunks indexed before ADR 0015: they carry no position and are not merged into one source until the document is uploaded again.
 * **Command line tools are unauthenticated:** The API and the UI verify tokens and roles; the command line tools do not. Header mode (`AUTH_MODE=headers`) verifies nothing.
-* **Embedding Batch Size:** Large documents (>100 pages) require external chunk batching during embedding to avoid single-call payload limits.
+* **OIDC sign-in is untested against a real provider:** the redirect flow of the UI has not been tried with one (pasting an access token works).
+* **No requeue for `unknown` alert deliveries:** a delivery left in `unknown` needs a person to check with the recipients; there is no command to send it again (`docs/adr/0012-alert-outbox-and-scheduler.md`).
+* **Hybrid retrieval latency is unmeasured:** the lexical leg scans the text of the question's scope; its cost on a large scope has not been measured (`docs/adr/0017-hybrid-retrieval-engine.md`).
+* **Streamlit UI runs extraction in its own process:** the background jobs (Celery) are reached through the API; the UI does not submit them.
 
-### Planned V2 Enhancements
-* **FastAPI Backend Migration:** Decouple Streamlit to consume an asynchronous FastAPI REST/WebSocket backend.
-* **Chunk Batching & Context Pagination:** Implement adaptive sub-batching during embedding and multi-page chunk merging for documents exceeding 300 pages.
+### Done in Phase 2
+FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, and hybrid retrieval (BM25 + dense, RRF). The decisions are in `docs/adr/` (`0001`–`0017`).
+
+### Planned
+* **Internal compliance & regulatory database:** company authorizations, past audits and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground truth.
+* **Telemetry:** Prometheus metrics. Directory integration (LDAP) is expected to go through the OIDC provider, not to be built here.
+* **Phase 3, fully on-premises models:** local LLM, vision/OCR and embeddings behind a provider layer (`app/ai/providers/`, which does not exist yet), with no document leaving the perimeter.
