@@ -28,6 +28,14 @@ transport, validation of the request shape and DTO conversion, nothing else. Lon
   An upload endpoint must also be listed in the `UploadSizeLimitMiddleware` paths (`main.py`) and call `checked_upload_name`.
 - Review: `PUT /v1/review` carries the `version` of the grid it edited; never remove that check (positions are not stable).
   Upload size is capped twice (`limits.py`: middleware before parsing, exact check in the endpoint).
+- Rate limits (ADR 0019, `ratelimit.py`): `RateLimitMiddleware` (per client address, outermost, before the body is read) and the
+  `limit_caller` dependency (per verified tenant and user, listed after `get_principal` in `main.py`). The address is
+  `scope["client"]` only, never a forwarded header (uvicorn rewrites it, and only for the proxy's own address, in
+  `docker-compose.tls.yml`). The caller key is the `Principal`, never a header. `/health*` is exempt. A refusal is `429`
+  `rate_limited` with `details.scope` and `Retry-After`, built from `ApiError(..., headers=...)`. Settings are read when the app
+  starts (`API_RATE_LIMIT_*`, a bad value stops the start); state lives in `app.state.rate_limiter`, never in a module global.
+  Limits never change a permission or a tenant decision, and a new route needs nothing for them (the include-time dependency
+  covers it). Counters are per process: do not start the API with several workers.
 - DTOs (`schemas.py`): requests `extra="forbid"`, no coercion; responses from `model_validate(service_result)`. The
   field status literal must equal `FieldStatus` (a test pins it): a new status is an architecture change, ask first.
 - Endpoints are plain `def` (blocking services run in the threadpool; work that takes minutes is a job). No `st.*`, no globals; the process-wide context is

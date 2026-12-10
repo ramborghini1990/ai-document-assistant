@@ -179,3 +179,30 @@ def test_unknown_route_and_method_use_the_envelope():
 def test_unknown_body_field_is_rejected(client):
     res = client.post("/v1/routing/plan", json={"document_ids": ["x"], "surprise": 1})
     assert res.status_code == 422 and res.json()["error"]["code"] == "validation_error"
+
+
+def _api_error_client(error: ApiError) -> TestClient:
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.get("/raise")
+    def _raise() -> None:
+        raise error
+
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.mark.offline
+def test_api_error_without_headers_keeps_its_envelope_and_adds_none():
+    res = _api_error_client(ApiError(409, "some_code", "Messaggio.", {"k": 1})).get("/raise")
+    assert res.status_code == 409
+    assert res.json() == {"error": {"code": "some_code", "message": "Messaggio.", "details": {"k": 1}}}
+    assert "retry-after" not in res.headers
+
+
+@pytest.mark.offline
+def test_api_error_with_headers_sends_them_with_the_same_envelope():
+    error = ApiError(429, "rate_limited", "Troppe richieste.", {"scope": "caller"}, headers={"Retry-After": "7"})
+    res = _api_error_client(error).get("/raise")
+    assert res.status_code == 429 and res.headers["Retry-After"] == "7"
+    assert res.json()["error"]["code"] == "rate_limited"

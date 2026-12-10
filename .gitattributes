@@ -1,2 +1,4 @@
 # Shell scripts run inside Linux containers: never convert them to CRLF (core.autocrlf on Windows).
 *.sh text eol=lf
+# Read inside a Linux container: never CRLF
+deploy/proxy/Caddyfile text eol=lf

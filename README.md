@@ -99,7 +99,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2923/2923 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (3067/3067 passing) |
 
 ---
 
@@ -283,7 +283,7 @@ single machine with SQLite, the explicit opt-in is:
 python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 Interactive docs at `http://127.0.0.1:8000/docs`; endpoints live under `/v1`, liveness at `/health`.
-`API_MAX_UPLOAD_BYTES` caps an upload (default 25 MiB).
+`API_MAX_UPLOAD_BYTES` caps an upload (default 25 MiB). Requests per minute are limited too (`API_RATE_LIMIT_*`, "Rate limiting" below).
 
 #### API authentication and roles
 Details and known limits: `docs/adr/0009-authentication-rbac.md`.
@@ -326,6 +326,26 @@ Answers: `401` no valid token, `403` the token or role does not allow it, `503` 
 verified. `X-Tenant-ID` (optional, defaults to `DEFAULT_TENANT_ID`) and `X-Reviewer-ID` (required for writes) are
 taken as sent and the caller has every permission. Bind to localhost, or run behind a gateway that authenticates
 callers and sets both headers.
+
+#### Rate limiting
+`docs/adr/0019-pilot-security-backup-rate-limiting.md`. Two limits protect the API, both on by default:
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `API_RATE_LIMIT_ENABLED` | `true` | `false` switches both limits off; any other value but `true` is an error |
+| `API_RATE_LIMIT_PER_IP_PER_MINUTE` | `600` | Requests a minute from one client address, counted before the token is checked: it also stops a flood of bad tokens or large uploads |
+| `API_RATE_LIMIT_PER_CALLER_PER_MINUTE` | `300` | Requests a minute from one signed-in person (tenant and user of the token, never a header the client sets) |
+
+A request over a limit is answered `429` with `{"error": {"code": "rate_limited", "details": {"scope": "ip" | "caller",
+"retry_after_seconds": N}}}` and a `Retry-After` header. Each limit is a bucket that holds up to a minute's allowance and
+refills continuously. A blank, zero or non-numeric value stops the API at start. `/health` and `/health/ready` are never
+limited (the container healthcheck uses them).
+
+What it does **not** do: the counters live in one API process and restart with it (do not run several API processes or
+replicas without a limit at the proxy); an IPv6 client counts as its /64; the Streamlit UI is not covered; and nothing
+limits what a tenant spends on the model (a per-tenant budget is still open). The address used is the connection's: behind
+the TLS proxy of the next section uvicorn takes it from the proxy, and only from the proxy. Without that proxy, every
+client behind a shared gateway looks like one address.
 
 #### Optional: PostgreSQL backend
 Set `DATABASE_URL=postgresql://user:password@host:5432/database` (PostgreSQL 14+) for the app, the API and the
@@ -393,8 +413,9 @@ docker compose ps          # wait until every service is "healthy"
 ```
 
 The UI is at `http://127.0.0.1:8501`, the API at `http://127.0.0.1:8000/v1` (docs at `/docs`).
-The API and the UI verify tokens; **neither has TLS**. Both are published on localhost only; do not expose them without
-TLS. PostgreSQL and Redis are reachable only inside the compose network.
+The API and the UI verify tokens; **neither has TLS of its own**. Both are published on localhost only; to serve anyone else, add
+the TLS proxy ("TLS reverse proxy", below) and never publish these two ports beyond localhost. PostgreSQL and Redis are reachable only
+inside the compose network.
 
 The stack uses PostgreSQL, so `AUTH_MODE=headers` is refused: set `AUTH_ISSUER`, `AUTH_AUDIENCE` and a key source in
 `.env` (table under "API authentication and roles"). Without them the `api` service does not become healthy and `ui`
@@ -461,7 +482,7 @@ docker compose exec postgres sh /docker-entrypoint-initdb.d/10-app-role.sh
 docker compose up -d
 ```
 
-A logical backup (`pg_dump`) must run as `POSTGRES_USER`.
+A logical backup (`pg_dump`) must run as `POSTGRES_USER`: "Backup and restore" below does exactly that.
 
 **Pilot, sign-in and smoke test.** `docs/pilot-setup.md` explains how to connect your identity provider, how to try the whole
 flow with a real Keycloak (`docker-compose.keycloak.yml`, `deploy/keycloak/setup.py`; ADR 0018), the end-to-end test in
@@ -469,7 +490,8 @@ flow with a real Keycloak (`docker-compose.keycloak.yml`, `deploy/keycloak/setup
 path with an upper-case drive letter** (`D:\...`): from `d:\...` the build fails with `additional privileges requested`.
 
 **Data** lives in the named volumes `app_data`, `postgres_data` and `redis_data`; it survives
-`docker compose down`. `docker compose down -v` **deletes it**. Back up all three together with the stack stopped.
+`docker compose down`. `docker compose down -v` **deletes it**. Back up the database as described under "Backup and restore"; `app_data` and `redis_data` hold only
+uploads waiting for a job, the alert scheduler's state and the job queue, which are not restored.
 A new stack starts empty: moving an existing local install into it is not covered yet.
 
 **Upgrading a stack that ran Chroma:** back up the volumes, then `docker compose up -d --build --remove-orphans`. The
@@ -491,6 +513,96 @@ change. A run the worker does not take within 12 hours is dropped. To see what w
 ```bash
 docker compose run --rm api python -m app.alerts.run --all-tenants --dry-run
 ```
+
+#### TLS reverse proxy (optional)
+`docker-compose.tls.yml` adds one service, `proxy` ([Caddy](https://caddyserver.com) 2, pinned), in front of `ui` and `api`
+(`docs/adr/0019-pilot-security-backup-rate-limiting.md`; `docker-compose.yml` is unchanged). Users open `https://<PUBLIC_HOST>/`
+for the UI and `https://<PUBLIC_HOST>/v1/...` for the API; `/docs` and `/openapi.json` are not forwarded. The proxy replaces
+`X-Forwarded-For` with the real client address, and the `api` accepts that header from the proxy's own address only (uvicorn
+`--forwarded-allow-ips`, never `*`), which is what makes the per-IP rate limit and the logs see the client.
+
+```bash
+# in .env: PUBLIC_HOST=platform.example.com   (PROXY_* below are optional)
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+# with the trial identity provider as well:  -f docker-compose.yml -f docker-compose.keycloak.yml -f docker-compose.tls.yml
+```
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `PUBLIC_HOST` | none, **required** | The name users type, and that the certificate must name |
+| `PROXY_TLS` | `internal` | `internal`: Caddy's own certificate authority (browsers warn once; for trials). `/certs/tls.crt /certs/tls.key`: your certificate and key, put in `deploy/proxy/certs/` (git-ignored; the key must be readable in the container). An e-mail address: a public certificate by ACME (needs ports 80 and 443 reachable from the Internet) |
+| `PROXY_HSTS` | `max-age=0` | Value of `Strict-Transport-Security`. Set `max-age=31536000` once the certificate is a real one: on `localhost` an HSTS pin would also force https on the plain ports |
+| `PROXY_MAX_BODY` | `210MB` | Largest request body (the UI accepts 200 MB, the API 25 MiB per upload) |
+| `PROXY_BIND_ADDRESS` | `127.0.0.1` | Host address the proxy is published on. To serve other machines set the host's address **here** and leave `BIND_ADDRESS` alone: only the TLS port is then reachable |
+| `PROXY_HTTPS_PORT` / `PROXY_HTTP_PORT` | `443` / `80` | Published host ports (the redirect from http assumes 443) |
+| `PROXY_SUBNET` / `PROXY_IPV4` | `172.30.77.0/24` / `172.30.77.10` | The compose network and the proxy's fixed address in it. Change both together, to an unused range |
+
+On **Docker Desktop** (Windows, macOS) every client looks like the NAT gateway, so the per-IP rate limit is shared by all users; on a Linux host the client address is the real one. When the TLS port is not 443, the redirect from http drops the port.
+
+After the switch, register `https://<PUBLIC_HOST>/oauth2callback` as the redirect URL at the identity provider and in
+`secrets.toml` (`redirect_uri`), and set `AUTH_*` as before. The proxy gets no secret of `.env`. It is a TLS terminator, not a firewall:
+it does not authenticate (the API and the UI do) and it does not limit requests (the API does, per address and per person).
+
+#### Backup and restore
+`docs/adr/0019-pilot-security-backup-rate-limiting.md`. One command line for both stores,
+`python -m app.storage.backup_cli`. An archive (`.tar.gz`) holds a manifest with a checksum of every file and nothing else: no
+`.env`, no Keycloak files, no tenant list. **It does hold personal data in clear text**: it is written for its owner only
+(`0600` in a `0700` folder) and encryption is left to the disk or volume it is kept on. Keep copies off the host. A restore is of
+the whole installation (every tenant); there is no per-tenant restore.
+
+**PostgreSQL (the Docker stack).** The tools run as the *administrator* (`POSTGRES_USER`), never as the application role, because
+row-level security hides rows from that role and its dump would be partial yet look complete (`backup` refuses such a role).
+Give the administrator's URL in the **shell**, not in `.env`: compose passes every setting of `.env` to the application
+containers, and this URL holds the administrator's password.
+
+```bash
+export BACKUP_DATABASE_URL='postgresql://app:<POSTGRES_PASSWORD, url-encoded>@postgres:5432/app'   # POSTGRES_USER / _DB
+# the programs run inside the container (no client tools needed on the host, versions match); the host name is not used there
+python -m app.storage.backup_cli postgres backup --docker-service postgres
+python -m app.storage.backup_cli postgres verify backups/postgres-<UTC stamp>.tar.gz
+```
+
+Rehearse a restore **in a new database** before you need one, and check row-level security there:
+
+```bash
+python -m app.storage.backup_cli postgres restore backups/postgres-<stamp>.tar.gz --docker-service postgres \
+    --target-database restore_test --create-target          # ends with the row-level security check
+```
+
+To restore for real: stop `ui`, `api`, `worker` and `beat`; restore into the database with `--replace` (it overwrites the objects of
+the dump, in one transaction that stops at the first error); start the services. The restore ends with
+`verify_row_security`: row-level security enabled **and forced** on every table, both policies, the `vector` extension, and no
+table owned by a role that bypasses the policies. `postgres verify-rls [--database NAME]` runs that check alone, at any time.
+If it fails, **do not start the application on that database**. A dump restores only into the same or a newer PostgreSQL
+major version, with the application roles (`document_app`, created by `deploy/postgres/10-app-role.sh`) already present.
+
+**After any restore**, keep `beat` and the worker stopped and `ALERT_DISPATCH_TIME` unset until you have run
+`docker compose run --rm api python -m app.alerts.run --all-tenants --dry-run`: an alert sent after the backup is not in the restored
+log and would be sent again. Queued uploads (`app_data`) are not part of the backup; their jobs fail by the stale-job check.
+
+| Variable | Where | Meaning |
+| :--- | :--- | :--- |
+| `BACKUP_DATABASE_URL` | the shell that runs the tool, **never `.env`** (the tool refuses to start if `.env` defines it) | `postgresql://administrator:password@host:port/database`. With `--docker-service` only the user, password and database name are used |
+| `--docker-service NAME`, `--compose-file F` | command line | Run `pg_dump`, `pg_restore` and `psql` with `docker compose [-f F ...] exec -T NAME` (the password is forwarded by name, never written on a command line) |
+
+**SQLite and Chroma (a local install).** Stop the app, the API and the workers first (Chroma's folder is copied as it is, and the
+backup is refused if a file changes meanwhile). The database is copied with SQLite's online backup, so it is consistent even
+while something reads it.
+
+```bash
+python -m app.storage.backup_cli sqlite backup                        # ASSISTANT_DB_PATH and chroma_data/ -> backups/sqlite-<stamp>.tar.gz
+python -m app.storage.backup_cli sqlite backup --no-chroma            # database only (vectors elsewhere, or none yet)
+python -m app.storage.backup_cli sqlite verify backups/sqlite-<stamp>.tar.gz
+# rehearse somewhere else first:
+python -m app.storage.backup_cli sqlite restore backups/sqlite-<stamp>.tar.gz --target restored.db --chroma-dir restored_chroma
+# for real: --target is ASSISTANT_DB_PATH by default; an existing file is refused unless --force, and then it is moved to
+# <name>.before-restore-<stamp>, never deleted
+python -m app.storage.backup_cli sqlite restore backups/sqlite-<stamp>.tar.gz --chroma-dir chroma_data --force
+```
+
+The tool never guesses what to copy: with `DATABASE_URL` set it refuses the SQLite commands unless the file is named
+(`--source`), and with `CHROMA_SERVER_URL` set it refuses unless `--no-chroma` (back up that server's own volume). Exit codes:
+`0` done, `1` refused or failed (nothing was changed), `2` it could not start (configuration, missing source).
 
 ### 5. Run System Healthcheck
 Verify registry schemas, SQLite tables, and the complete test suite:
@@ -518,7 +630,7 @@ testpaths: tests
 ...
 tests\worker\test_worker_pool.py ....                                    [100%]
 
-====================== 2923 passed, 8 deselected in 463.97s (0:07:43) =======================
+=============== 3067 passed, 8 deselected in 866.77s (0:14:26) ================
 ```
 
 The authoritative gate is `python check_health.py` (exit code 0): schema registry, database initialisation, this suite and `mypy --strict`. Tests that need a real PostgreSQL server are opt-in (`TEST_DATABASE_URL`, see `docs/adr/0008-pgvector-index.md`).
@@ -537,7 +649,7 @@ The authoritative gate is `python check_health.py` (exit code 0): schema registr
 * **Streamlit UI runs extraction in its own process:** the background jobs (Celery) are reached through the API; the UI does not submit them.
 
 ### Done in Phase 2
-FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, and hybrid retrieval (BM25 + dense, RRF). The decisions are in `docs/adr/` (`0001`–`0018`).
+FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, hybrid retrieval (BM25 + dense, RRF), an optional TLS reverse proxy, backup and restore, and API rate limits. The decisions are in `docs/adr/` (`0001`–`0019`).
 
 ### Planned
 * **Internal compliance & regulatory database:** company authorizations, past audits and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground truth.

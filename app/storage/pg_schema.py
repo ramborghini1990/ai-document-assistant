@@ -58,14 +58,20 @@ _PROTECTED: Tuple[str, ...] = (
     "kpi_snapshots", "document_chunks")
 
 
+#: The same tables and policy names, for a check that does not create anything (`pg_backup.verify_row_security`).
+PROTECTED_TABLES: Tuple[str, ...] = _PROTECTED
+TENANT_POLICY = "tenant_isolation"
+COUNT_POLICY = "cross_tenant_count"
+
+
 def _row_security() -> Tuple[str, ...]:
     own = f"FOR ALL USING ({OWN_ROWS}) WITH CHECK ({OWN_ROWS})"
     out = []
     for table in _PROTECTED:
         out.append(_ENABLE.format(table=table))
-        out.append(_POLICY.format(table=table, name="tenant_isolation", rule=own))
+        out.append(_POLICY.format(table=table, name=TENANT_POLICY, rule=own))
     # permissive policies add up: this one widens reading only, so a write still needs `tenant_isolation`
-    out.append(_POLICY.format(table="deadlines", name="cross_tenant_count",
+    out.append(_POLICY.format(table="deadlines", name=COUNT_POLICY,
                               rule=_COUNT_RULE.format(setting=COUNT_SETTING)))
     return tuple(out)
 

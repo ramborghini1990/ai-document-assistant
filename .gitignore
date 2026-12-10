@@ -25,3 +25,9 @@ CLAUDE.local.md
 
 # Trial Keycloak: generated certificate, realm, client secret, test-user passwords (deploy/keycloak/setup.py)
 deploy/keycloak/generated/
+
+# TLS certificate and key of the reverse proxy (operator supplied; docker-compose.tls.yml)
+deploy/proxy/certs/
+
+# Backup archives (python -m app.storage.backup_cli): they hold personal data
+backups/

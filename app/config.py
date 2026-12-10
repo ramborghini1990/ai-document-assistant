@@ -50,6 +50,18 @@ def get_database_url() -> Optional[str]:
     return value
 
 
+def get_backup_database_url() -> Optional[str]:
+    """`BACKUP_DATABASE_URL` (ADR 0019): the administrator's connection for `pg_dump` / `pg_restore`, never the application's
+    `DATABASE_URL`. Unset is `None`; anything but a `postgresql://` URL, blank included, is a configuration error. The value
+    is never put in an error message, because it can carry a password."""
+    value = os.getenv("BACKUP_DATABASE_URL")
+    if value is None:
+        return None
+    if not value.startswith(POSTGRES_SCHEMES):
+        raise ValueError("BACKUP_DATABASE_URL must start with postgresql:// or postgres:// (it names the administrator).")
+    return value
+
+
 # --- Vector store location (ADR 0006). Read on every call. ---
 def get_chroma_server() -> Optional[Tuple[str, int, bool]]:
     """`CHROMA_SERVER_URL` as `(host, port, ssl)`; unset means the local persistent store (`chroma_data/`). The only

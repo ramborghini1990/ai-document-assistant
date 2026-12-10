@@ -1,0 +1,40 @@
+# Reverse proxy of docker-compose.tls.yml (ADR 0019): TLS for one host name, the API under /v1, the web UI for the rest.
+# Nothing here is a secret. Settings come from the environment of the container (README.md, "TLS reverse proxy"):
+#   PUBLIC_HOST     the name users type (required)
+#   PROXY_TLS       internal (default: Caddy's own CA, browsers warn once) | /certs/tls.crt /certs/tls.key | an e-mail (ACME)
+#   PROXY_HSTS      Strict-Transport-Security value; max-age=0 by default so a trial on `localhost` pins nothing
+#   PROXY_MAX_BODY  largest request body
+{$PUBLIC_HOST} {
+	tls {$PROXY_TLS:internal}
+
+	encode zstd gzip
+
+	request_body {
+		max_size {$PROXY_MAX_BODY:210MB}
+	}
+
+	header {
+		Strict-Transport-Security "{$PROXY_HSTS:max-age=0}"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Only these paths reach the API from outside: no /docs and no /openapi.json on the public name (they stay on the
+	# loopback port of the api service). The API's own readiness answer is public, like every health endpoint.
+	@api path /v1/* /health /health/*
+	handle @api {
+		reverse_proxy api:8000 {
+			# the client's own claims about itself are replaced, not appended to: uvicorn trusts this one value, and the
+			# rate limiter keys on it (api/ratelimit.py)
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Streamlit: its WebSocket (/_stcore/stream) is upgraded by Caddy without further settings
+	handle {
+		reverse_proxy ui:8501
+	}
+}

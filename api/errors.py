@@ -23,14 +23,17 @@ logger = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
-    """An error raised by the adapter itself (bad header, gate, size limit)."""
+    """An error raised by the adapter itself (bad header, gate, size limit, rate limit). `headers` are extra response
+    headers (`Retry-After` of a 429)."""
 
-    def __init__(self, status_code: int, code: str, message: str, details: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(self, status_code: int, code: str, message: str, details: Optional[Dict[str, Any]] = None,
+                 headers: Optional[Dict[str, str]] = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers
 
 
 # (exception type, HTTP status, stable code). The types are unrelated, so the order does not matter.
@@ -68,7 +71,7 @@ async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
 
 async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ApiError)
-    return error_response(exc.status_code, exc.code, exc.message, exc.details)
+    return error_response(exc.status_code, exc.code, exc.message, exc.details, exc.headers)
 
 
 async def _service_error(request: Request, exc: Exception) -> JSONResponse:

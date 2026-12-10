@@ -168,26 +168,63 @@ Both tests delete what they upload.
 | Provider: "invalid redirect URI" | `redirect_uri` differs, character for character, from the one registered |
 | After login the UI shows the sign-in page again | Token rejected: see the UI's message; usually `aud` or the role/tenant claim |
 
+## 6b. Hardening added in ADR 0019: TLS proxy, backup and restore, rate limiting
+
+Procedures and every variable: `README.md`, "TLS reverse proxy", "Backup and restore" and "Rate limiting". Paste this into
+`.env.example` (I cannot edit that file), as comments: all of it is optional.
+
+```ini
+# --- TLS reverse proxy (docker-compose.tls.yml, ADR 0019). Start with: -f docker-compose.yml -f docker-compose.tls.yml
+# PUBLIC_HOST=platform.example.com           # required by that overlay: the name users type and the certificate names
+# PROXY_TLS=internal                         # internal | /certs/tls.crt /certs/tls.key | an e-mail address (ACME)
+# PROXY_HSTS=max-age=0                       # max-age=31536000 once the certificate is a real one
+# PROXY_MAX_BODY=210MB
+# PROXY_BIND_ADDRESS=127.0.0.1               # the host address to serve other machines on; leave BIND_ADDRESS alone
+# PROXY_HTTPS_PORT=443
+# PROXY_HTTP_PORT=80
+# PROXY_SUBNET=172.30.77.0/24                # change PROXY_SUBNET and PROXY_IPV4 together
+# PROXY_IPV4=172.30.77.10
+
+# --- Rate limiting of the API (ADR 0019). On by default; these are the defaults.
+# API_RATE_LIMIT_ENABLED=true
+# API_RATE_LIMIT_PER_IP_PER_MINUTE=600
+# API_RATE_LIMIT_PER_CALLER_PER_MINUTE=300
+
+# --- Backups: do NOT set BACKUP_DATABASE_URL in this file. Compose hands every setting of .env to the application
+# --- containers, and this URL holds the administrator's password. Export it in the shell that runs
+# --- `python -m app.storage.backup_cli postgres ...` (the tool refuses to start if .env defines it):
+# ---   export BACKUP_DATABASE_URL='postgresql://app:<POSTGRES_PASSWORD, url-encoded>@postgres:5432/app'
+```
+
 ## 7. Open points of this change
 
 - `.env.example` was not updated: my permissions deny reading and editing it. Paste the block of section 3 into it.
 - Not run: any provider other than Keycloak; a redirect URL on a real host name over TLS; alert delivery with a real SMTP or
   Twilio account; more than one browser session at once; a restart of the stack with data in it (earlier milestones did it).
 
-## 8. Not ready for real users yet (ranked by risk, not built)
+## 8. Not ready for real users yet (ranked by risk; items 1, 3 and 5 are partly built, see each)
 
-1. **No TLS.** The UI and the API speak plain HTTP and are bound to localhost. Tokens, cookies and uploaded documents cross the
-   network in clear as soon as anyone else reaches them. Needs a TLS-terminating reverse proxy in front (and the redirect URI on `https://`).
+1. **TLS: built, partly proven (ADR 0019).** `docker-compose.tls.yml` puts a Caddy proxy in front of the UI and the API. Run on
+   2026-12-10 on Docker Desktop with `tls internal`: HTTPS with the security headers, `/v1` and `/health` to the API and everything
+   else to the UI, http redirected, a client's `X-Forwarded-For` replaced by the proxy and accepted by the API from the proxy only.
+   **Not run:** a certificate from a real CA on a real host name, ACME, the OIDC redirect on an `https://` host, WebSocket behaviour of
+   the UI through the proxy during a real session, certificate renewal, `PROXY_HSTS` set to a year. On Docker Desktop every client
+   looks like the NAT gateway; the client address is real on a Linux host.
 2. **Personal data and the model provider.** Document text leaves for Google's model API; the pilot needs a data-processing
    agreement and a decision on where the data may go (the on-prem model is Phase 3). Deletion covers a document (chunks, pages and
    extracted records, deadlines) but not conversations or chat messages, and the review trail is append-only by design: there is
    no way to answer an erasure or export request for a person, and no retention rule. Needs a policy first, then code.
-3. **No backups.** Three volumes (`postgres_data`, `app_data`, `redis_data`) and only a documented `pg_dump` as the
-   administrator; no schedule, no off-host copy, a restore never rehearsed.
+3. **Backups: built and rehearsed, not scheduled (ADR 0019).** `python -m app.storage.backup_cli` backs up and restores both stores;
+   the PostgreSQL round trip (back up, drop the database, restore, same rows for two tenants, row-level security and the append-only
+   trigger intact) passed against `pgvector/pgvector:pg16`. **Still open:** a schedule (cron or the host's task scheduler), copies off
+   the host, encryption of the archives (left to the disk), retention, a rehearsal on the pilot's own data volume, and the vector
+   store of a SQLite install being copied only while the application is stopped.
 4. **Session ends when the access token does.** No refresh: with a 5 to 15 minute token lifetime users are sent back to the sign-in
    page in the middle of work (whether an unsaved review survives the second sign-in was not tested). Raise the lifetime for the pilot or add refresh handling.
-5. **No rate limiting or quotas.** Nothing stops one user or tenant from using the whole model quota, with a bill, or from flooding
-   the API (uploads are only size-capped). Needs limits at the proxy and a per-tenant model budget.
+5. **Rate limiting: per address and per person, built; quotas open (ADR 0019).** The API answers 429 over 600 requests a minute from
+   one address or 300 from one signed-in person (configurable). **Still open:** a per-tenant budget for the model (nothing stops a tenant
+   from using the whole Gemini quota), limits for the Streamlit UI, counters shared by several API processes, and, on Docker Desktop,
+   telling clients apart (see 1).
 6. **Little observability.** Logs go to the container's default driver with no size limit (the disk fills eventually), there is
    no aggregation, no request id, and nobody is told when a container turns unhealthy or a job fails.
 7. **Error pages.** Streamlit's own exception display is not configured (`client.showErrorDetails` is not set in `.streamlit/config.toml`; check what

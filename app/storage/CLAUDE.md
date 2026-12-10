@@ -68,3 +68,13 @@ Loaded when Claude reads or edits files in this folder.
   `alert_recipients` (`schema_upgrades.py`, `tests/test_storage_global_upgrade.py`, ADR 0007). A legacy table has no
   `tenant_id` and is never read by a repository. Rows of removed documents are deleted from `document_pages_legacy`,
   during the upgrade and by `mark_removed` (ADR 0001, addendum 2026-12-03). Another rebuild needs the user's go.
+- Backup and restore (ADR 0019: `backup.py`, `pg_backup.py`, `backup_cli.py`) is the second raw, whole-instance tool next to the
+  migration. It never opens a repository and returns no stored value: its manifest holds checksums, versions and the kind of
+  store, never a tenant id, a count, a URL or a password. SQLite is copied from a read-only connection with SQLite's backup API; Chroma's
+  folder is read in place and the backup is refused if it changed meanwhile. PostgreSQL goes through `pg_dump`, `pg_restore` and `psql`
+  as the **administrator** of `BACKUP_DATABASE_URL`, never as the application role (the policies would hide rows: a partial dump that looks
+  complete), with the password in `PG*` variables only. A restore verifies the archive before it touches anything, moves a target aside
+  instead of deleting it, and ends with `pg_backup.verify_row_security` (every `PROTECTED_TABLES` entry enabled and forced, both policies,
+  no owner that bypasses them). `pg_restore` messages can quote rows: DEBUG only. `backup_cli.py` is the second module here that may import
+  `app.logging_config`. There is no per-tenant backup or restore and no API endpoint for either (a permission would be new: ask first).
+  Tests: `tests/test_backup_*.py` (offline) and `tests/storage_contract/test_live_backup_restore.py` (`TEST_DATABASE_URL`).
