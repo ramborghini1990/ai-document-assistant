@@ -22,3 +22,6 @@ CLAUDE.local.md
 
 # OIDC client secret and cookie secret of the web UI (ADR 0013)
 .streamlit/secrets.toml
+
+# Trial Keycloak: generated certificate, realm, client secret, test-user passwords (deploy/keycloak/setup.py)
+deploy/keycloak/generated/

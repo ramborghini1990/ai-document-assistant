@@ -99,7 +99,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2914/2914 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (2923/2923 passing) |
 
 ---
 
@@ -463,6 +463,11 @@ docker compose up -d
 
 A logical backup (`pg_dump`) must run as `POSTGRES_USER`.
 
+**Pilot, sign-in and smoke test.** `docs/pilot-setup.md` explains how to connect your identity provider, how to try the whole
+flow with a real Keycloak (`docker-compose.keycloak.yml`, `deploy/keycloak/setup.py`; ADR 0018), the end-to-end test in
+`tests/e2e/` (`-m e2e`, never in the gate) and what a pilot with real users still lacks. **On Windows start Compose from a
+path with an upper-case drive letter** (`D:\...`): from `d:\...` the build fails with `additional privileges requested`.
+
 **Data** lives in the named volumes `app_data`, `postgres_data` and `redis_data`; it survives
 `docker compose down`. `docker compose down -v` **deletes it**. Back up all three together with the stack stopped.
 A new stack starts empty: moving an existing local install into it is not covered yet.
@@ -513,7 +518,7 @@ testpaths: tests
 ...
 tests\worker\test_worker_pool.py ....                                    [100%]
 
-====================== 2914 passed in 474.92s (0:07:54) =======================
+====================== 2923 passed, 8 deselected in 463.97s (0:07:43) =======================
 ```
 
 The authoritative gate is `python check_health.py` (exit code 0): schema registry, database initialisation, this suite and `mypy --strict`. Tests that need a real PostgreSQL server are opt-in (`TEST_DATABASE_URL`, see `docs/adr/0008-pgvector-index.md`).
@@ -532,7 +537,7 @@ The authoritative gate is `python check_health.py` (exit code 0): schema registr
 * **Streamlit UI runs extraction in its own process:** the background jobs (Celery) are reached through the API; the UI does not submit them.
 
 ### Done in Phase 2
-FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, and hybrid retrieval (BM25 + dense, RRF). The decisions are in `docs/adr/` (`0001`–`0017`).
+FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, and hybrid retrieval (BM25 + dense, RRF). The decisions are in `docs/adr/` (`0001`–`0018`).
 
 ### Planned
 * **Internal compliance & regulatory database:** company authorizations, past audits and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground truth.

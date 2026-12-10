@@ -9,11 +9,11 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.7. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 2914 tests green / mypy strict clean on 116 files (4 gate steps).
-- Active phase: **Phase 2** (ADRs `0001`-`0017`). Done: service layer, FastAPI `/v1` with bearer tokens and roles
+  1 fallback / 2923 tests green (8 `e2e` deselected) / mypy strict clean on 116 files (4 gate steps).
+- Active phase: **Phase 2** (ADRs `0001`-`0018`). Done: service layer, FastAPI `/v1` with bearer tokens and roles
   (`AUTH_MODE`, default `jwt`; `headers` is SQLite only), jobs, PostgreSQL (`DATABASE_URL`, default SQLite) with
   migration, pool, tenant-scoped tables and `pgvector` (else Chroma), forced RLS (restricted role), Docker Compose, concurrent workers (2 jobs on PostgreSQL, 1 on SQLite), alert outbox and scheduled all-tenant alert run (`ALERT_DISPATCH_TIME`), UI sign-in and roles, monthly KPI trend, adaptive embedding batches and large-document RAG (bounded prompt, merged adjacent chunks), hierarchical child records (permit conditions with their own date and person, ADR 0016), hybrid retrieval (BM25 + dense, RRF; `RAG_RETRIEVAL_MODE`, ADR 0017).
-- Open: tenant in Chroma (SQLite installs), OIDC redirect untried with a real provider, no command to requeue an `unknown` alert delivery, chunks indexed before ADR 0015 are not merged until uploaded again, hybrid lexical scan latency unmeasured.
+- Open: tenant in Chroma (SQLite installs), OIDC redirect tried only with the trial Keycloak (ADR 0018; Entra ID / Auth0 / Okta untried; pilot gaps ranked in `docs/pilot-setup.md`), no command to requeue an `unknown` alert delivery, chunks indexed before ADR 0015 are not merged until uploaded again, hybrid lexical scan latency unmeasured.
   The local `assistant.db` is demo data (2026-12-04): no cut-over or re-indexing; PostgreSQL starts clean.
 - Phase names: "Phase 2" = FastAPI + jobs + Postgres. "Phase 3" = on-prem local models.
   `docs/archive/INSTRUCTIONS.md` uses an older, unrelated PHASE 0–13 numbering: never read phase numbers from it.
@@ -25,6 +25,8 @@
   `python -m pytest tests/storage_contract -q`.
 - SQLite → PostgreSQL cut-over: `python -m app.storage.migrate --dry-run`, then without the flag (procedure: ADR 0005).
 - One file: `python -m pytest tests/test_pipeline.py -q -p no:cacheprovider`
+- End-to-end smoke test of a RUNNING stack (opt-in, never in the gate; setup: `docs/pilot-setup.md`):
+  `E2E_API_URL=... python -m pytest tests/e2e/test_pilot_smoke.py -m e2e -p no:cacheprovider -s`.
 - Setup: `pip install -r requirements-dev.txt` (runtime pins live in `requirements.txt`; tools in the dev file).
 - Lint/types: `ruff check app tests` (minimal rule set, 54 legacy findings pending) · `mypy` (strict; targets from
   `pyproject.toml`; enforced as step 4/4 of `check_health.py`).

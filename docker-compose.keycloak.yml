@@ -1,0 +1,62 @@
+# Trial identity provider: a real Keycloak (OpenID Connect), added to the stack for a pilot without a company provider.
+# Not for production: start-dev, an in-memory database, a self-signed certificate. Procedure: docs/pilot-setup.md.
+#
+#   python deploy/keycloak/setup.py --keycloak-port 8443 --ui-port 8501      # once: certificate, realm, secrets
+#   docker compose -f docker-compose.yml -f docker-compose.keycloak.yml up -d --build
+#
+# KEYCLOAK_PORT and UI_PORT here must be the ports given to setup.py: the issuer and the redirect URL are signed and checked.
+# Everything it needs is in deploy/keycloak/generated/ (git-ignored). A setting of the same name in .env does not win:
+# the values below belong to this provider.
+x-keycloak-trust: &keycloak-trust
+  # the self-signed certificate plus the public roots (SSL_CERT_FILE replaces the roots, and the model API needs them)
+  SSL_CERT_FILE: /etc/platform/ca-bundle.pem
+  AUTH_MODE: jwt
+  AUTH_ISSUER: https://localhost:${KEYCLOAK_PORT:-8443}/realms/pilot       # `iss`: the address a browser uses
+  AUTH_AUDIENCE: document-platform-api
+  AUTH_JWKS_URL: https://keycloak:8443/realms/pilot/protocol/openid-connect/certs   # the address a container uses
+  AUTH_TENANT_CLAIM: tenant_id
+  AUTH_ROLE_CLAIM: realm_access.roles
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    env_file:
+      - deploy/keycloak/generated/keycloak.env          # the administrator's name and password (KC_BOOTSTRAP_ADMIN_*)
+    environment:
+      KC_HOSTNAME: https://localhost:${KEYCLOAK_PORT:-8443}     # what the browser sees and what `iss` says
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"                  # containers that call https://keycloak:8443 get that address back
+      KC_HTTPS_CERTIFICATE_FILE: /etc/keycloak-tls/tls.crt
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /etc/keycloak-tls/tls.key
+      KC_HTTP_ENABLED: "false"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./deploy/keycloak/generated/realm-pilot.json:/opt/keycloak/data/import/realm-pilot.json:ro
+      - ./deploy/keycloak/generated/tls.crt:/etc/keycloak-tls/tls.crt:ro
+      - ./deploy/keycloak/generated/tls.key:/etc/keycloak-tls/tls.key:ro
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${KEYCLOAK_PORT:-8443}:8443"
+    healthcheck:
+      # no curl in the image: the port opens once the realm is imported and the server listens
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8443"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+    restart: unless-stopped
+
+  api:
+    environment:
+      <<: *keycloak-trust
+    volumes:
+      - ./deploy/keycloak/generated/ca-bundle.pem:/etc/platform/ca-bundle.pem:ro
+
+  ui:
+    environment:
+      <<: *keycloak-trust
+    volumes:
+      - ./deploy/keycloak/generated/ca-bundle.pem:/etc/platform/ca-bundle.pem:ro
+      - ./deploy/keycloak/generated/secrets.toml:/app/.streamlit/secrets.toml:ro
+    depends_on:
+      keycloak:
+        condition: service_healthy
