@@ -93,16 +93,22 @@ def _together(*works):
 
 
 @contextmanager
-def _paused(monkeypatch, module, name):
-    """The first call of `module.name` waits until `release` is set; `reached` says it got there."""
+def _paused(monkeypatch, module, name, after=False):
+    """The first call of `module.name` waits until `release` is set (before it runs, or after it returned when `after`);
+    `reached` says it got there."""
     original = getattr(module, name)
     reached, release, first = threading.Event(), threading.Event(), threading.Lock()
 
     def wrapper(*args, **kwargs):
-        if first.acquire(blocking=False):
+        stop = first.acquire(blocking=False)
+        if stop and not after:
             reached.set()
             assert release.wait(WAIT)
-        return original(*args, **kwargs)
+        value = original(*args, **kwargs)
+        if stop and after:
+            reached.set()
+            assert release.wait(WAIT)
+        return value
 
     monkeypatch.setattr(module, name, wrapper)
     try:
@@ -204,6 +210,45 @@ def test_removal_racing_sync_never_leaves_an_active_deadline(ctx, server):
         done = _together(lambda: deadlines.sync_deadlines(ctx, [doc]), lambda: ingestion.remove_document(ctx, doc))
         assert [t.error for t in done] == [None, None]
         assert _active(server) == []
+
+
+# ----------------------------------------------------------------------------- privacy (ADR 0020)
+def _erase(server, user):
+    return lambda: server.repos.privacy.erase_user(user, alias_for=lambda ledger: f"erased:{ledger}",
+                                                   requested_by="dpo", tenant_id="a")
+
+
+def test_erasure_locks_documents_in_the_writers_order_when_interleaved(server, monkeypatch):
+    while True:                      # rows stored in the opposite order of their lock order: an unordered erasure goes wrong
+        user = server.repos.users.create(tenant_id="a")
+        docs = [server.repos.documents.add(user, f"{n}.pdf", tenant_id="a").document_id for n in "xy"]
+        if docs[0] > docs[1]:
+            break
+    for doc in docs:
+        server.repos.extractions.save_result(doc, result(doc), tenant_id="a")
+    writes = [ResultWrite(d, result(d, "primo"), result(d), (edit(),)) for d in docs]
+    with _paused(monkeypatch, pg_extractions, "require_live", after=True) as pause:
+        writer = _Thread(lambda: server.repos.extractions.replace_results(writes, reviewer_id="rev", tenant_id="a"))
+        assert pause.reached.wait(WAIT)                          # the writer holds the lower document, wants the other
+        erasure = _Thread(_erase(server, user))
+        erasure.join(1.0)
+        assert erasure.is_alive()                                # queued behind the writer, holding nothing
+        pause.release.set()
+        writer.finished(), erasure.finished()
+    assert writer.error is None and erasure.error is None
+    assert {server.repos.documents.get(d, tenant_id="a").user_id for d in docs} == {erasure.value.alias}
+
+
+def test_erasure_racing_multi_document_writers_does_not_deadlock(server):
+    for round_ in range(15):
+        user = server.repos.users.create(tenant_id="a")
+        docs = [server.repos.documents.add(user, f"{round_}{n}.pdf", tenant_id="a").document_id for n in "xy"]
+        for doc in docs:
+            server.repos.extractions.save_result(doc, result(doc), tenant_id="a")
+        writes = [ResultWrite(d, result(d, f"r{round_}"), result(d)) for d in reversed(docs)]
+        done = _together(_erase(server, user), lambda: server.repos.extractions.replace_results(writes, tenant_id="a"))
+        assert [t.error for t in done] == [None, None]
+        assert {server.repos.documents.get(d, tenant_id="a").user_id for d in docs} == {done[0].value.alias}
 
 
 # ----------------------------------------------------------------------------- ingestion and vectors
