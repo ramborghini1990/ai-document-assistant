@@ -87,4 +87,8 @@ Loaded when Claude reads or edits files in this folder.
   (triggers), under row-level security, in `TABLES` of the migration, and holds aliases and counts, never the erased value. Export columns
   live in `rows.EXPORT_*_COLUMNS` (never a claim token). A new column or table must be classified in `app/domain/privacy.py` `INVENTORY`: a
   test fails until it is. Setting a job's `requested_by` to an alias is not a status change; a terminal job still never changes status.
-  `mark_removed` also redacts `deadlines.description` of the removed document (`REDACTED_DESCRIPTION`).
+  `mark_removed` also redacts `deadlines.description` of the removed document (`REDACTED_DESCRIPTION`). `NotFound` from `erase_user` is the
+  fixed `user not found` (the subject may be an email and the API returns the message). PostgreSQL `erase_user` locks in the order documents,
+  `pg_locks.lock_user` (exclusive), the `users` row `FOR UPDATE`, then the rest; `jobs.create` takes the same lock shared (a job has no
+  foreign key to the user), and `documents.add` / `conversations.create` read the user `FOR KEY SHARE`. A new writer that names a user must
+  do the same (the offline, add-only migration of ADR 0005 is the one exception). Live proof: `tests/storage_contract/test_live_concurrency.py`.

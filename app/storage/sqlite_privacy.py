@@ -99,7 +99,7 @@ class SqlitePrivacyRepository:
             sections = _user_sections(conn, tenant, user_id)
             own = {name: rows_ for name, rows_ in sections.items() if name != "erasure_ledger"}
             if not any(own.values()):
-                raise NotFound(f"user {user_id!r} not found")
+                raise NotFound("user not found")                # fixed: the subject is an identity-provider id, maybe an email
             running = _count(conn, "SELECT COUNT(*) FROM jobs WHERE tenant_id = ? AND requested_by = ? "
                              f"AND status IN ({','.join('?' * len(_ACTIVE_JOB))})", (tenant, user_id, *_ACTIVE_JOB))
             if running:

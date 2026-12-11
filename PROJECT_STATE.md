@@ -4,10 +4,19 @@
 - **Current Milestone:** Phase 2 personal data export and erasure (ADR 0020), after pilot hardening (optional TLS proxy, backup and rehearsed restore, API rate limits, ADR 0019), after pilot readiness (trial Keycloak, Docker stack run, end-to-end smoke test, ADR 0018), after hybrid retrieval, BM25 + dense vectors with RRF (ADR 0017) done, after hierarchical child records for permit conditions (ADR 0016), adaptive embedding batches and large-document RAG (ADR 0015), UI sign-in and roles (ADR 0013) and the monthly KPI trend (ADR 0014). Open items: the list under *Phase 2* in the roadmap below (same as `CLAUDE.md` §1).
 - **System Architecture:** Modular Multi-Tenant Document Intelligence & Compliance Platform
 - **Stability Status:** 100% Operational, Zero-Hallucination Verified, Fully Backward Compatible.
-- **Test Suite Status:** 3259/3259 offline Pytest tests passing (8 `e2e` tests deselected by default) and mypy strict clean (125 files), verified via `python check_health.py`. The opt-in live contract suite was last run in full on 2026-12-10 against `pgvector/pgvector:pg16` (1127 passed in one pass, including the new backup/restore tests).
+- **Test Suite Status:** 3269/3269 offline Pytest tests passing (8 `e2e` tests deselected by default) and mypy strict clean (126 files), verified via `python check_health.py`. The opt-in live contract suite was last run in full on 2026-12-11 against `pgvector/pgvector:pg16`: 1233 passed, 5 failed (all in `test_live_backup_restore.py`: this Windows host has no `psql`, `pg_dump` or `pg_restore`; the backup code is unchanged; the 2026-12-10 run of the same tests passed).
 ---
 
 ## Completed Milestones:
+
+### 2026-12-11 — Phase 2: ADR 0020 refinements, `erase_user` lock gap and fixed `NotFound` message
+- Findings of the ADR 0020 invariant review (low severity), all closed; details in the addendum of `docs/adr/0020-gdpr-personal-data-export-and-erasure.md`.
+- `NotFound` of `erase_user` is the fixed `user not found` on SQLite and PostgreSQL (the API returned `str(exc)`, which echoed an identity-provider id that may be an email).
+- PostgreSQL lock gap: `app/storage/pg_locks.py` (transaction-scoped advisory lock per tenant and user). `erase_user` takes it exclusively after the document locks, then the `users` row `FOR UPDATE`; `jobs.create` takes it shared (a job has no foreign key to the user); `documents.add` and `conversations.create` read the user `FOR KEY SHARE`, so a racing erasure gives `NotFound` and not a foreign key violation. No schema change. A job created while the user was erased could be queued and then renamed to the alias; it now waits.
+- A user row without other activity: PostgreSQL finds, exports and erases it, SQLite cannot (legacy `users` has no tenant); both pinned by contract tests.
+- Verified: live on `pgvector/pgvector:pg16` (5 new race tests with a forced interleaving and a 15-round race; each of the five locks removed in turn made at least one fail). Full live contract suite 1233 passed, 5 failed, all five in `test_live_backup_restore.py` for lack of `psql`/`pg_dump`/`pg_restore` on this host, not related.
+- Suite: 3269 passed (was 3259), 8 e2e deselected; mypy strict clean on 126 source files (`python check_health.py`, exit 0). New tests: 3 in `tests/storage_contract/test_contract_privacy.py`, 1 in `tests/test_storage_privacy.py`, 6 in `tests/test_storage_pg_privacy.py` (offline); 5 opt-in in `tests/storage_contract/test_live_concurrency.py`.
+- Docs: ADR 0020 (status line, addendum, alternatives), `app/storage/CLAUDE.md`.
 
 ### 2026-12-11 — Phase 2: personal data export and erasure by pseudonymization (ADR 0020)
 - Domain and storage: `app/domain/privacy.py` (inventory of every personal column, `subject_alias` = HMAC-SHA256 over tenant, kind, subject), `app/storage/sqlite_privacy.py` and `pg_privacy.py` (`PrivacyRepository`: footprint, one-transaction erasure, ledger), append-only `erasure_ledger` table with triggers in `app/storage/schema.py` and `pg_schema.py` (forced RLS, `deploy/postgres/10-app-role.sh`), migration support in `migration_plan.py`, `sqlite_migration.py`, `pg_migrate.py`. `review_events` is never written.

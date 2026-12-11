@@ -15,6 +15,7 @@ from app.domain.jobs import JobStatus
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.pg_connection import Connect, connection, tenant_session
+from app.storage.pg_locks import lock_user
 from app.storage.protocols import StoredJob
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
@@ -37,6 +38,7 @@ class PostgresJobRepository:
         created_at = self._now()
         job_id = str(uuid.uuid4())
         with tenant_session(self._connect, tenant) as db:
+            lock_user(db, tenant, requested_by, exclusive=False)    # waits for an erasure of this user (ADR 0020)
             db.execute(
                 "INSERT INTO jobs (id, tenant_id, kind, status, requested_by, params_json, created_at) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)",

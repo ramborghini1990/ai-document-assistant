@@ -16,8 +16,8 @@ from app.services import alerts, deadlines, extraction, identity, ingestion, rev
 from app.services.adapters import PgVectorIndex
 from app.services.context import ServiceContext
 from app.services.errors import StaleGrid
-from app.storage import pg_connection, pg_deadlines, pg_extractions, pg_outbox
-from app.storage.errors import EmbeddingDimensionMismatch, NotFound, ResultConflict
+from app.storage import pg_connection, pg_deadlines, pg_extractions, pg_jobs, pg_outbox, pg_privacy
+from app.storage.errors import EmbeddingDimensionMismatch, ErasureBlocked, NotFound, ResultConflict
 from app.storage.factory import build_postgres_repositories
 from app.storage.pg_schema import ensure_postgres_tables
 from app.storage.pg_vectors import PostgresChunkStore
@@ -249,6 +249,100 @@ def test_erasure_racing_multi_document_writers_does_not_deadlock(server):
         done = _together(_erase(server, user), lambda: server.repos.extractions.replace_results(writes, tenant_id="a"))
         assert [t.error for t in done] == [None, None]
         assert {server.repos.documents.get(d, tenant_id="a").user_id for d in docs} == {done[0].value.alias}
+
+
+def _user_with_history(server):
+    """A user with a document and one finished job: nothing in flight, so an erasure is allowed."""
+    user = server.repos.users.create(tenant_id="a")
+    server.repos.documents.add(user, "storia.pdf", tenant_id="a")
+    job = server.repos.jobs.create("kind", user, {}, tenant_id="a").job_id
+    server.repos.jobs.claim_running(job, tenant_id="a")
+    server.repos.jobs.mark_succeeded(job, {}, tenant_id="a")
+    return user
+
+
+def _create_job(server, user):
+    return lambda: server.repos.jobs.create("kind", user, {}, tenant_id="a")
+
+
+def _footprint(server, user):
+    return server.repos.privacy.user_footprint(user, tenant_id="a")
+
+
+def test_a_job_created_while_the_user_is_being_erased_waits_and_is_never_renamed(server, monkeypatch):
+    user = _user_with_history(server)
+    with _paused(monkeypatch, pg_privacy, "_user_sections", after=True) as pause:
+        erasure = _Thread(_erase(server, user))
+        assert pause.reached.wait(WAIT)                          # it holds the user's locks and has read the user's rows
+        creator = _Thread(_create_job(server, user))
+        creator.join(1.0)
+        assert creator.is_alive()                                # a job has no foreign key to the user: the advisory lock holds it
+        pause.release.set()
+        erasure.finished(), creator.finished()
+    assert erasure.error is None and creator.error is None
+    assert erasure.value.counts["jobs"] == 1                     # the finished job, not the one created meanwhile
+    jobs = {j.job_id: j for j in server.repos.jobs.list_jobs(tenant_id="a")}
+    assert (jobs[creator.value.job_id].requested_by, jobs[creator.value.job_id].status) == (user, JobStatus.QUEUED)
+    assert sorted(j.requested_by for j in jobs.values()) == sorted([user, erasure.value.alias])
+
+
+def test_a_conversation_or_a_document_added_while_the_user_is_erased_ends_in_not_found(server, monkeypatch):
+    user = _user_with_history(server)
+    adders = (lambda: server.repos.conversations.create(user, tenant_id="a"),
+              lambda: server.repos.documents.add(user, "tardivo.pdf", tenant_id="a"))
+    with _paused(monkeypatch, pg_privacy, "_user_sections", after=True) as pause:
+        erasure = _Thread(_erase(server, user))
+        assert pause.reached.wait(WAIT)
+        late = [_Thread(work) for work in adders]
+        for thread in late:
+            thread.join(1.0)
+            assert thread.is_alive()                             # both wait for the row the erasure holds
+        pause.release.set()
+        erasure.finished(), [thread.finished() for thread in late]
+    assert erasure.error is None
+    assert [type(thread.error) for thread in late] == [NotFound, NotFound]        # not a foreign key violation
+    assert _footprint(server, user).is_empty()
+
+
+def test_an_erasure_waits_for_a_job_being_created_and_then_refuses(server, monkeypatch):
+    user = _user_with_history(server)
+    with _paused(monkeypatch, pg_jobs, "lock_user", after=True) as pause:
+        creator = _Thread(_create_job(server, user))
+        assert pause.reached.wait(WAIT)                          # it holds the shared lock and has not inserted yet
+        erasure = _Thread(_erase(server, user))
+        erasure.join(1.0)
+        assert erasure.is_alive()
+        pause.release.set()
+        creator.finished(), erasure.finished()
+    assert creator.error is None and isinstance(erasure.error, ErasureBlocked)    # it saw the queued job
+    assert {j.requested_by for j in server.repos.jobs.list_jobs(tenant_id="a")} == {user}
+    assert len(_footprint(server, user).sections["documents"]) == 1 and server.repos.privacy.list_ledger(tenant_id="a") == []
+
+
+def test_job_creations_for_one_user_do_not_wait_for_each_other(server, monkeypatch):
+    user = _user_with_history(server)
+    with _paused(monkeypatch, pg_jobs, "lock_user", after=True) as pause:
+        first = _Thread(_create_job(server, user))
+        assert pause.reached.wait(WAIT)                          # the first holds the shared lock
+        second = _Thread(_create_job(server, user)).finished()
+        assert second.error is None and first.is_alive()
+        pause.release.set()
+        first.finished()
+    assert first.error is None
+
+
+def test_erasure_racing_job_and_conversation_creation_leaves_nothing_inconsistent(server):
+    for _ in range(15):
+        user = _user_with_history(server)
+        erasure, job, conversation = _together(
+            _erase(server, user), _create_job(server, user), lambda: server.repos.conversations.create(user, tenant_id="a"))
+        assert job.error is None
+        assert erasure.error is None or isinstance(erasure.error, ErasureBlocked)
+        assert conversation.error is None or isinstance(conversation.error, NotFound)       # never a foreign key error
+        if erasure.error is None:
+            assert _footprint(server, user).sections["conversations"] == ()
+    live = [j for j in server.repos.jobs.list_jobs(tenant_id="a", limit=100) if j.status in (JobStatus.QUEUED, JobStatus.RUNNING)]
+    assert not [j for j in live if j.requested_by.startswith("erased:")]                    # no waiting job runs as an alias
 
 
 # ----------------------------------------------------------------------------- ingestion and vectors

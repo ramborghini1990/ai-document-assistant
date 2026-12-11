@@ -9,7 +9,7 @@
 
 ## 1. State (update at every milestone via `/milestone`)
 - Version v2.7. Phase 1 of 3 done. Baseline: `python check_health.py` → 6 modules / 10 schemas /
-  1 fallback / 3259 tests green (8 `e2e` deselected) / mypy strict clean on 125 files (4 gate steps).
+  1 fallback / 3269 tests green (8 `e2e` deselected) / mypy strict clean on 126 files (4 gate steps).
 - Active phase: **Phase 2** (ADRs `0001`-`0020`). Done: service layer, FastAPI `/v1` with bearer tokens and roles
   (`AUTH_MODE`, default `jwt`; `headers` is SQLite only), jobs, PostgreSQL (`DATABASE_URL`, default SQLite) with
   migration, pool, tenant-scoped tables and `pgvector` (else Chroma), forced RLS (restricted role), Docker Compose, concurrent workers (2 jobs on PostgreSQL, 1 on SQLite), alert outbox and scheduled all-tenant alert run (`ALERT_DISPATCH_TIME`), UI sign-in and roles, monthly KPI trend, adaptive embedding batches and large-document RAG (bounded prompt, merged adjacent chunks), hierarchical child records (permit conditions with their own date and person, ADR 0016), hybrid retrieval (BM25 + dense, RRF; `RAG_RETRIEVAL_MODE`, ADR 0017), optional Caddy TLS overlay (`docker-compose.tls.yml`), backup and rehearsed restore for SQLite/Chroma and PostgreSQL (`python -m app.storage.backup_cli`), per-IP and per-caller API rate limits (`API_RATE_LIMIT_*`) (ADR 0019), personal data export and erasure by pseudonymization (`/v1/privacy/*`, `Permission.PRIVACY_MANAGE`, required secret `ERASURE_KEY`, ADR 0020).

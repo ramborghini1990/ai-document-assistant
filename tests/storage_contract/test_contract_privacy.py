@@ -107,6 +107,57 @@ def test_erase_user_is_all_or_nothing_when_the_alias_is_unusable(backend):
     assert backend.repos.privacy.list_ledger(tenant_id="a") == []
 
 
+def _erase(backend, subject, tenant):
+    return backend.repos.privacy.erase_user(subject, alias_for=_alias, requested_by="admin", tenant_id=tenant)
+
+
+@pytest.mark.offline
+def test_erase_user_not_found_message_never_echoes_the_subject_or_the_tenant(backend):
+    email = "ana.rossi@azienda.example"
+    stranger, _, _ = _seed_user(backend, "tenant-beta")             # a subject that exists, in another tenant
+    messages = []
+    for subject in (email, stranger):
+        with pytest.raises(NotFound) as caught:
+            _erase(backend, subject, "tenant-alfa")
+        messages.append(str(caught.value))
+    assert messages[0] == messages[1]                               # unknown and foreign are the same answer
+    assert not any(secret in messages[0] for secret in (email, stranger, "tenant-alfa", "tenant-beta"))
+    assert backend.repos.privacy.list_ledger(tenant_id="tenant-alfa") == []
+
+
+@pytest.mark.offline
+def test_a_user_row_without_any_other_activity_is_found_only_where_users_have_a_tenant(backend):
+    """PostgreSQL scopes `users` by tenant, so a bare row is a subject; SQLite's legacy `users` table has no tenant, so a
+    bare row is nobody's (ADR 0020). The same call, the documented difference."""
+    r = backend.repos
+    user = backend.user("a")                                        # a `users` row and nothing else
+    if not backend.users_are_tenant_scoped:
+        assert r.privacy.user_footprint(user, tenant_id="a").is_empty()
+        with pytest.raises(NotFound):
+            _erase(backend, user, "a")
+        assert [x["id"] for x in backend.sql("SELECT id FROM users WHERE id = ?", (user,))] == [user]
+        assert r.privacy.list_ledger(tenant_id="a") == []
+        return
+    r.users.ensure(user, tenant_id="b")                             # the same subject string in a second tenant
+    assert not r.privacy.user_footprint(user, tenant_id="a").is_empty()
+    entry = _erase(backend, user, "a")
+    assert entry.counts == {"conversations": 0, "messages": 0, "documents": 0, "jobs": 0, "users": 1,
+                            "retained_review_events": 0}
+    assert backend.sql("SELECT tenant_id FROM users WHERE id = ?", (user,)) == [{"tenant_id": "b"}]
+    assert not r.privacy.user_footprint(user, tenant_id="b").is_empty()          # the other tenant is untouched
+    with pytest.raises(NotFound):                                   # and a second erasure finds nothing
+        _erase(backend, user, "a")
+
+
+@pytest.mark.offline
+def test_a_user_row_of_another_tenant_is_not_found_and_stays(backend):
+    user = backend.user("a")
+    with pytest.raises(NotFound):
+        _erase(backend, user, "b")
+    assert [x["id"] for x in backend.sql("SELECT id FROM users WHERE id = ?", (user,))] == [user]
+    assert backend.repos.privacy.list_ledger(tenant_id="b") == []
+
+
 @pytest.mark.offline
 def test_erase_recipient_drops_pending_and_aliases_what_stays(backend):
     r = backend.repos

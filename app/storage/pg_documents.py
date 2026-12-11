@@ -39,7 +39,9 @@ class PostgresDocumentRepository:
         doc_id = str(uuid.uuid4()) if document_id is None else require_text("add", "document_id", document_id)
         uploaded_at = format_timestamp(self._clock())
         with tenant_session(self._connect, tenant) as db:
-            if db.execute("SELECT 1 AS found FROM users WHERE tenant_id = %s AND id = %s",
+            # KEY SHARE: an erasure of this user (ADR 0020) holds the row, so this waits and then finds no user: `NotFound`,
+            # not a foreign key error at the insert
+            if db.execute("SELECT 1 AS found FROM users WHERE tenant_id = %s AND id = %s FOR KEY SHARE",
                           (tenant, user_id)).fetchone() is None:
                 raise NotFound(f"user {user_id!r} does not exist")
             row = db.execute(

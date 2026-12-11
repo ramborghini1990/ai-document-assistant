@@ -1,7 +1,7 @@
 # ADR 0020: Personal data export and erasure (tenant-scoped, audit-safe)
 
 - Date: 2026-12-11
-- Status: accepted (2026-12-11; implemented, not yet committed)
+- Status: accepted (2026-12-11; implemented and committed; refinements of the invariant review in the addendum below)
 
 ## Context
 `docs/pilot-setup.md` §8 item 2 said it plainly: "there is no way to answer an erasure or export request for a person, and no retention
@@ -113,7 +113,43 @@ history are untouched.
   `app/storage/` imports nothing new, the router makes one service call.
 - A new column or table fails `tests/test_privacy_inventory.py` until it is classified in `app/domain/privacy.py`.
 
+## Addendum 2026-12-11: findings of the invariant review (all low severity)
+1. **`NotFound` names no subject.** `erase_user` raised `user '<id>' not found`, and the API returns `str(exc)`, so a subject
+   that may be an email address was echoed to the caller (and into a log line on a server error). Both backends now raise the
+   fixed `user not found`, as `erase_recipient` already did. An unknown subject and a subject of another tenant give the same
+   answer. The messages of `documents.add` and `conversations.create` (`user '<id>' does not exist`) are unchanged: they are
+   reached with the caller's own identity, not with a subject named by an administrator.
+2. **A user row with no other activity.** PostgreSQL scopes `users` by tenant, so a bare row is a subject: it is exported, and
+   erasing it deletes the tenant's row (`users: 1`) and leaves the same id in another tenant. SQLite's legacy `users` table has
+   no tenant, so a bare row belongs to nobody: footprint empty, erasure `NotFound`, row untouched. This was already written
+   under Consequences; it is now pinned by `test_a_user_row_without_any_other_activity_is_found_only_where_users_have_a_tenant`
+   and `test_a_user_row_of_another_tenant_is_not_found_and_stays` (every backend).
+3. **PostgreSQL lock gap.** `erase_user` locked only the user's documents. Under READ COMMITTED a writer could still slip in
+   between its reads and its writes: a job created after the active-job check was queued and then renamed to the alias (it
+   would run as the alias), and a conversation or document inserted after the sections were read made the final `DELETE FROM
+   users` fail with a foreign key error. `jobs.requested_by` has no foreign key (a schema change was not wanted), so the row
+   lock alone cannot hold job creations back. The fix, in the lock order **documents, advisory lock, `users` row, dependent
+   rows** (ADR 0011 stays valid: no other writer takes either of the new locks while it holds a document):
+   - `app/storage/pg_locks.py`: a transaction-scoped advisory lock keyed by the hash of `["user", tenant, user_id]`. `erase_user`
+     takes it exclusively, `jobs.create` shared (job creations never wait for each other, only for an erasure of their user).
+   - `erase_user` then takes the `users` row `FOR UPDATE` before it reads anything. Writers tied to the row by a foreign key
+     (documents, conversations) wait on it.
+   - `documents.add` and `conversations.create` check the user with `FOR KEY SHARE`: after waiting for an erasure that deleted
+     the row they find no user and raise `NotFound`, instead of failing at the insert with a foreign key violation.
+   A document added for the user between the first document lock and the user lock is not locked in id order, but nobody else can
+   hold it (its writers need an id that is not committed yet), and the `UPDATE` that renames the documents sees it.
+   After an erasure, a job created by the same person is an ordinary new request under their id (the person came back); the
+   erasure does not reach it. A hash collision of two subjects only makes them wait for each other.
+   **Proof:** `tests/storage_contract/test_live_concurrency.py` (opt-in, a real server): five tests that pause the erasure, or a
+   job creation, while it holds its locks and watch the other side wait, plus a 15-round race. Each of the five locks was removed
+   in turn and at least one test failed every time; SQL shape offline in `tests/test_storage_pg_privacy.py`. SQLite needs no lock
+   (`BEGIN IMMEDIATE`).
+
 ## Alternatives considered
+- Lock the whole `jobs` table, or the tenant, in `erase_user`: rejected, it stops every job creation of the tenant for one
+  person's erasure.
+- A foreign key from `jobs.requested_by` to `users`: rejected for now, it changes the schema and the migration, and the
+  advisory lock gives the same guarantee.
 - Update `reviewer_id` through a privileged function or a trigger bypass: rejected, it weakens the audit trail the whole table exists for.
 - Mask in the repository (`list_events` returning aliases): rejected, repositories store and return; the service reads the ledger.
 - A random alias per erasure for users: rejected, masking needs to recognise the subject from the stored id, which needs a function of it.

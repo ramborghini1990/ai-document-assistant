@@ -15,6 +15,7 @@ from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.errors import ErasureBlocked, NotFound
 from app.storage.pg_connection import Connect, PgSession, connection, tenant_session
+from app.storage.pg_locks import lock_user
 from app.storage.protocols import Footprint, LedgerEntry
 from app.storage.tenancy import resolve_tenant
 from app.storage.validation import require_text
@@ -108,9 +109,13 @@ class PostgresPrivacyRepository:
         with tenant_session(self._connect, tenant) as db:
             db.execute("SELECT id FROM documents WHERE tenant_id = %s AND user_id = %s ORDER BY id FOR UPDATE",
                        (tenant, user_id))
+            # then the user: no job, conversation or document can be added for them from here to the commit (ADR 0020).
+            # Writers that hold the row (a foreign key) wait on the row, a job creation waits on the advisory lock.
+            lock_user(db, tenant, user_id, exclusive=True)
+            db.execute("SELECT 1 AS found FROM users WHERE tenant_id = %s AND id = %s FOR UPDATE", (tenant, user_id))
             sections = _user_sections(db, tenant, user_id)
             if not any(rows_ for name, rows_ in sections.items() if name != "erasure_ledger"):
-                raise NotFound(f"user {user_id!r} not found")
+                raise NotFound("user not found")                # fixed: the subject is an identity-provider id, maybe an email
             if _count(db, "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = %s AND requested_by = %s "
                       "AND status = ANY(%s::text[])", (tenant, user_id, _ACTIVE_JOB)):
                 raise ErasureBlocked("a job of the user is queued or running")

@@ -118,6 +118,15 @@ def test_erase_user_of_another_tenant_is_not_found_and_changes_nothing(repos):
 
 
 @pytest.mark.offline
+def test_erase_user_not_found_message_is_fixed_and_names_no_subject(repos):
+    seed_user(repos, "tenant-alfa", "ana")
+    for subject, tenant in (("ana.rossi@azienda.example", "tenant-alfa"), ("ana", "tenant-beta")):    # unknown, foreign
+        with pytest.raises(NotFound) as caught:
+            repos.privacy.erase_user(subject, alias_for=alias_for(), requested_by="admin", tenant_id=tenant)
+        assert str(caught.value) == "user not found"
+
+
+@pytest.mark.offline
 def test_erase_user_is_blocked_by_a_queued_or_running_job(repos):
     seed_user(repos, "a", "ana", jobs=0)
     queued = repos.jobs.create("kind", "ana", {}, tenant_id="a")
