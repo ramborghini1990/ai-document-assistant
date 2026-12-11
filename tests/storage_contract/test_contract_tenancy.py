@@ -18,7 +18,7 @@ REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protoc
                 "profiles": protocols.ProfileRepository, "conversations": protocols.ConversationRepository,
                 "recipients": protocols.RecipientRepository, "alert_log": protocols.AlertLogRepository,
                 "outbox": protocols.AlertOutboxRepository,
-                "kpis": protocols.KpiSnapshotRepository}
+                "kpis": protocols.KpiSnapshotRepository, "privacy": protocols.PrivacyRepository}
 SENT = ("2027-01-31", 30, "email", "a@b.it")          # the logged key of the seeded deadline
 
 
@@ -112,6 +112,17 @@ CALLS = {
     # observing "the figures" as another tenant writes that tenant's own month and leaves this one unchanged
     "kpis.record": (lambda r, s, t: r.kpis.record("2026-11-30", active=9, overdue=9, due_soon=0, tenant_id=t), None),
     "kpis.get": (lambda r, s, t: r.kpis.get("2026-11", tenant_id=t), None),
+    # personal data (ADR 0020): another tenant's subject is unknown, never exported and never erased
+    "privacy.user_footprint": (lambda r, s, t: r.privacy.user_footprint(s.user, tenant_id=t),
+                               lambda got: got.is_empty()),
+    "privacy.recipient_footprint": (lambda r, s, t: r.privacy.recipient_footprint("email", "a@b.it", tenant_id=t),
+                                    lambda got: got.is_empty()),
+    "privacy.erase_user": (lambda r, s, t: r.privacy.erase_user(s.user, alias_for=lambda i: "erased:x",
+                                                                requested_by="admin", tenant_id=t), NotFound),
+    "privacy.erase_recipient": (lambda r, s, t: r.privacy.erase_recipient(
+        "email", "a@b.it", alias_for=lambda i: f"erased:{i}", requested_by="admin", tenant_id=t), NotFound),
+    "privacy.list_ledger": (lambda r, s, t: r.privacy.list_ledger(tenant_id=t), []),
+    "privacy.erased_users": (lambda r, s, t: r.privacy.erased_users(tenant_id=t), {}),
 }
 
 

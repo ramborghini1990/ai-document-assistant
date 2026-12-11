@@ -159,6 +159,10 @@ INVALID = [
     lambda r: r.recipients.add("fax", "a@b.it"), lambda r: r.recipients.deactivate(""),
     lambda r: r.alert_log.record("d", "2027-01-31", "7", "email", "a@b.it", "sent"),
     lambda r: r.alert_log.was_sent("", "2027-01-31", 7, "email", "a@b.it"),
+    lambda r: r.privacy.user_footprint(" "), lambda r: r.privacy.recipient_footprint("fax", "a@b.it"),
+    lambda r: r.privacy.erase_user("", alias_for=lambda i: "x", requested_by="a"),
+    lambda r: r.privacy.erase_user("u", alias_for=lambda i: "x", requested_by=" "),
+    lambda r: r.privacy.erase_recipient("fax", "a@b.it", alias_for=lambda i: "x", requested_by="a"),
 ]
 
 
@@ -305,6 +309,14 @@ BOUND_CALLS = {
     "outbox.finish": lambda r: r.outbox.finish("token", DeliveryState.SENT, tenant_id="t"),
     "kpis.record": lambda r: r.kpis.record("2026-11-30", active=1, overdue=0, due_soon=0, tenant_id="t"),
     "kpis.get": lambda r: r.kpis.get("2026-11", tenant_id="t"),
+    "privacy.user_footprint": lambda r: r.privacy.user_footprint("u", tenant_id="t"),
+    "privacy.recipient_footprint": lambda r: r.privacy.recipient_footprint("email", "a@b.it", tenant_id="t"),
+    "privacy.erase_user": lambda r: r.privacy.erase_user("u", alias_for=lambda i: "erased:x", requested_by="admin",
+                                                         tenant_id="t"),
+    "privacy.erase_recipient": lambda r: r.privacy.erase_recipient(
+        "email", "a@b.it", alias_for=lambda i: "erased:x", requested_by="admin", tenant_id="t"),
+    "privacy.list_ledger": lambda r: r.privacy.list_ledger(tenant_id="t"),
+    "privacy.erased_users": lambda r: r.privacy.erased_users(tenant_id="t"),
 }
 
 
@@ -329,7 +341,7 @@ PAIRS = {"DocumentRepository": "documents", "ExtractionRepository": "extractions
          "DeadlineRepository": "deadlines", "JobRepository": "jobs", "UserDirectory": "users",
          "ProfileRepository": "profiles", "ConversationRepository": "conversations",
          "RecipientRepository": "recipients", "AlertLogRepository": "alert_log",
-         "AlertOutboxRepository": "outbox", "KpiSnapshotRepository": "kpis"}
+         "AlertOutboxRepository": "outbox", "KpiSnapshotRepository": "kpis", "PrivacyRepository": "privacy"}
 
 
 def _methods(cls):

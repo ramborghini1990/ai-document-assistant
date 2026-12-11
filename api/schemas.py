@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator,
+                      model_validator)
 
 FieldStatusName = Literal["EXTRACTED", "EDITED", "CALCULATED", "UNCERTAIN", "MISSING"]
 Scalar = Union[str, int, float, None]
@@ -411,3 +412,66 @@ class ProfileOut(BaseModel):
     address: str
     rsga_name: str
     technical_director: str
+
+
+# ----------------------------------------------------------------------------- personal data (ADR 0020)
+MIN_SEARCH_CHARS = 3        # equals `app.services.privacy.MIN_SEARCH_CHARS` (a test pins it): this module imports no app
+
+
+def _channel_matches_the_kind(kind: str, channel: Optional[str]) -> None:
+    if (kind == "recipient") != (channel is not None):
+        raise ValueError("channel is required for a recipient and not allowed for any other kind")
+
+
+class PrivacyExportIn(RequestModel):
+    """One subject, named exactly: a user id, a recipient (with its channel) or a text to look for in the given
+    documents. Nothing is inferred from the subject text."""
+
+    kind: Literal["user", "recipient", "text"]
+    subject: Name
+    channel: Optional[Literal["email", "sms"]] = None
+    document_ids: Optional[List[Name]] = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _shape(self) -> "PrivacyExportIn":
+        _channel_matches_the_kind(self.kind, self.channel)
+        if (self.kind == "text") != (self.document_ids is not None):
+            raise ValueError("document_ids is required for a text search and not allowed for any other kind")
+        if self.kind == "text" and len(self.subject) < MIN_SEARCH_CHARS:
+            raise ValueError(f"a text search needs at least {MIN_SEARCH_CHARS} characters")
+        return self
+
+
+class PrivacyErasureIn(RequestModel):
+    kind: Literal["user", "recipient"]
+    subject: Name
+    channel: Optional[Literal["email", "sms"]] = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> "PrivacyErasureIn":
+        _channel_matches_the_kind(self.kind, self.channel)
+        return self
+
+
+class CandidateOut(ResponseModel):
+    source: str
+    document_id: Optional[str]
+    location: str
+    matches: int
+
+
+class PersonalDataExportOut(ResponseModel):
+    kind: str
+    generated_at: str
+    sections: Dict[str, List[Dict[str, Any]]]
+    candidates: List[CandidateOut]
+
+
+class ErasureReceiptOut(ResponseModel):
+    kind: str
+    alias: str
+    ledger_id: str
+    erased_at: str
+    counts: Dict[str, int]
+    retained: List[str]
+    notice: str

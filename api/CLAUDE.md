@@ -43,3 +43,8 @@ transport, validation of the request shape and DTO conversion, nothing else. Lon
 - Tests: `tests/api/` (header mode by fixture; `jwt_mode` for tokens) with `TestClient`, the fakes of `tests/fakes_support.py`, real SQLite on `isolated_database`.
   Every new endpoint needs a cross-tenant isolation test and a negative test for each "never
   guess" rule it has.
+- Personal data (ADR 0020, `routers/privacy.py`): `POST /v1/privacy/export` and `/erasure`, both `Permission.PRIVACY_MANAGE` (admin only) and
+  `ActorCtx`, POST with the subject in the body (an email in a URL reaches the access log). The DTOs are strict and never guess: a
+  recipient has its channel and no other kind has one, a text search has its `document_ids` (empty = nothing) and at least
+  `MIN_SEARCH_CHARS` characters (pinned equal to the service's), and `text` is never an erasure kind. `ErasureBlocked` is 409 and
+  `ErasureNotConfigured` 503, each in `SERVICE_ERRORS`. The erasure response is the receipt, with the codes and the notice of what stays.

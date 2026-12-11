@@ -5,6 +5,7 @@ import sqlite3
 import uuid
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
+from app.domain.privacy import REDACTED_DESCRIPTION
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.connection import connection, write_connection
@@ -85,6 +86,9 @@ class SqliteDocumentRepository:
             # same transaction as the soft delete; review_events are deliberately left alone (audit trail)
             conn.execute("UPDATE deadlines SET active = 0 WHERE active = 1 AND source_document_id = ? "
                          "AND tenant_id = ?", (document_id, tenant))
+            # the description was built from field values (a person's name, ADR 0020); the id and the alert history stay
+            conn.execute("UPDATE deadlines SET description = ? WHERE source_document_id = ? AND tenant_id = ?",
+                         (REDACTED_DESCRIPTION, document_id, tenant))
             conn.execute("DELETE FROM document_pages WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
             # the copy kept by the page-table upgrade has no tenant column: ownership was checked above
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",

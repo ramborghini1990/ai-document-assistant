@@ -41,6 +41,7 @@ class Permission(str, Enum):
     ALERTS_SEND = "alerts.send"
     DEADLINES_CLEAR = "deadlines.clear"
     PROFILE_WRITE = "profile.write"
+    PRIVACY_MANAGE = "privacy.manage"
 
 
 _VIEWER = frozenset({Permission.READ, Permission.REPORTS_EXPORT})

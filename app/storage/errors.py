@@ -25,6 +25,11 @@ class AlertAlreadySent(StorageError):
     """A `sent` entry for this deadline, due date, threshold, channel and recipient is already logged."""
 
 
+class ErasureBlocked(StorageError):
+    """A personal data erasure was refused because something still depends on the subject (a job that is queued or
+    running, an alert that is being sent). Nothing was changed; the caller retries when it has finished (ADR 0020)."""
+
+
 class EmbeddingDimensionMismatch(StorageError):
     """New vectors have another dimension than the ones stored for this embedding model. Nothing was written."""
 

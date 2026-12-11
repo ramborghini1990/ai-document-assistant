@@ -39,6 +39,10 @@ def server(monkeypatch):
             seeded = _seed(SimpleNamespace(repos=repos, user=lambda t: repos.users.create(tenant_id=t)), tenant)
             PostgresChunkStore().save([{"document_id": seeded.doc, "page_number": 1, "text": "testo"}], [[1.0, 0.0]],
                                       model="m", tenant_id=tenant)
+            stranger = repos.users.create(tenant_id=tenant)           # one erasure per tenant: a row in the ledger
+            repos.conversations.create(stranger, tenant_id=tenant)
+            repos.privacy.erase_user(stranger, alias_for=lambda ledger_id: f"erased:{ledger_id}",
+                                     requested_by="admin", tenant_id=tenant)
         found = SimpleNamespace(repos=repos, target=target, admin=partial(admin_connection, target.admin_url))
         for table in TABLES:                                            # nothing below may pass on an empty table
             assert _owned(found, table, "a") > 0 and _owned(found, table, "b") > 0, table
@@ -151,7 +155,7 @@ def test_no_row_can_be_inserted_for_a_tenant_the_session_is_not(server, table, t
     assert _everything(server) == before
 
 
-@pytest.mark.parametrize("table", [t for t in TABLES if t != "review_events"])    # its trigger refuses first
+@pytest.mark.parametrize("table", [t for t in TABLES if t not in ("review_events", "erasure_ledger")])  # triggers first
 def test_a_row_cannot_be_moved_to_another_tenant(server, table):
     before = _everything(server)
     with _refused():
@@ -168,6 +172,28 @@ def test_review_events_stay_append_only_for_their_own_tenant(server):
         with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
             with _session("a") as db:
                 db.execute(attack)
+
+
+def test_the_erasure_ledger_stays_append_only_for_its_own_tenant(server):
+    import psycopg
+
+    for attack in ("UPDATE erasure_ledger SET alias = 'x'", "DELETE FROM erasure_ledger", "TRUNCATE erasure_ledger"):
+        with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
+            with _session("a") as db:
+                db.execute(attack)
+
+
+def test_the_privacy_repository_sees_and_erases_nothing_of_another_tenant(server):
+    """An erasure as tenant `b` of a subject of tenant `a` finds nothing, and `a` keeps every row."""
+    from app.storage.errors import NotFound
+
+    with server.admin() as db:
+        owner = db.execute("SELECT user_id FROM documents WHERE tenant_id = 'a' LIMIT 1").fetchone()["user_id"]
+    before = _everything(server)
+    assert server.repos.privacy.user_footprint(owner, tenant_id="b").is_empty()
+    with pytest.raises(NotFound):
+        server.repos.privacy.erase_user(owner, alias_for=lambda i: "erased:x", requested_by="admin", tenant_id="b")
+    assert _everything(server) == before
 
 
 # ----------------------------------------------------------------------------- the session setting

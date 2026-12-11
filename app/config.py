@@ -62,6 +62,24 @@ def get_backup_database_url() -> Optional[str]:
     return value
 
 
+# --- Personal data erasure (ADR 0020). Read on every call. ---
+MIN_ERASURE_KEY_BYTES = 32      # equals `app.domain.privacy.MIN_KEY_BYTES` (a test pins it): config imports nothing
+
+
+def get_erasure_key() -> Optional[bytes]:
+    """`ERASURE_KEY` (ADR 0020): the secret of the keyed pseudonyms that replace an erased person. Unset is `None`, which
+    the services answer with `ErasureNotConfigured`; there is no default and nothing is generated. A blank value, or one
+    shorter than `MIN_ERASURE_KEY_BYTES` of UTF-8, is a configuration error. The value is never put in an error message. Keep
+    it outside the database, the backups and git: with the key, the alias of a known address can be recomputed."""
+    value = os.getenv("ERASURE_KEY")
+    if value is None:
+        return None
+    key = value.encode("utf-8")
+    if not value.strip() or len(key) < MIN_ERASURE_KEY_BYTES:
+        raise ValueError(f"ERASURE_KEY must hold at least {MIN_ERASURE_KEY_BYTES} bytes (a long random string).")
+    return key
+
+
 # --- Vector store location (ADR 0006). Read on every call. ---
 def get_chroma_server() -> Optional[Tuple[str, int, bool]]:
     """`CHROMA_SERVER_URL` as `(host, port, ssl)`; unset means the local persistent store (`chroma_data/`). The only

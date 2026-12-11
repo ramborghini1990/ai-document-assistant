@@ -29,7 +29,9 @@ What it does:
   `alert_log`; an older log gets a nullable `tenant_id`, each row taking its deadline's tenant (the default tenant when
   the deadline is gone), and `sent` becomes unique per tenant;
 - creates `alert_outbox`, one delivery row per alert and recipient (ADR 0012);
-- creates `kpi_snapshots`, one row of deadline figures per tenant and month (ADR 0014).
+- creates `kpi_snapshots`, one row of deadline figures per tenant and month (ADR 0014);
+- creates `erasure_ledger`, the append-only receipt of every personal data erasure (aliases and counts, never the
+  erased value, ADR 0020), and an index on `review_events(tenant_id, reviewer_id)` for the subject export.
 
 The legacy `users` table gets no tenant column (ADR 0007).
 """
@@ -157,8 +159,20 @@ CREATE TABLE IF NOT EXISTS kpi_snapshots (
 )
 """
 
+_LEDGER_DDL = """
+CREATE TABLE IF NOT EXISTS erasure_ledger (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK (subject_kind IN ('user', 'recipient')),
+  alias TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  erased_at TEXT NOT NULL,
+  counts_json TEXT NOT NULL
+)
+"""
+
 _DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL, _OUTBOX_DDL,
-                 _KPI_DDL)) + """;
+                 _KPI_DDL, _LEDGER_DDL)) + """;
 
 CREATE TABLE IF NOT EXISTS extraction_results (
   tenant_id TEXT NOT NULL,
@@ -224,7 +238,15 @@ BEGIN SELECT RAISE(ABORT, 'review_events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS review_events_no_delete BEFORE DELETE ON review_events
 BEGIN SELECT RAISE(ABORT, 'review_events is append-only'); END;
 
+CREATE TRIGGER IF NOT EXISTS erasure_ledger_no_update BEFORE UPDATE ON erasure_ledger
+BEGIN SELECT RAISE(ABORT, 'erasure_ledger is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS erasure_ledger_no_delete BEFORE DELETE ON erasure_ledger
+BEGIN SELECT RAISE(ABORT, 'erasure_ledger is append-only'); END;
+
 CREATE INDEX IF NOT EXISTS ix_extraction_records_doc ON extraction_records(document_id, schema_name, position);
+CREATE INDEX IF NOT EXISTS ix_review_events_reviewer ON review_events(tenant_id, reviewer_id);
+CREATE INDEX IF NOT EXISTS ix_erasure_ledger_tenant ON erasure_ledger(tenant_id, erased_at);
 CREATE INDEX IF NOT EXISTS ix_review_events_doc ON review_events(tenant_id, document_id, reviewed_at);
 CREATE INDEX IF NOT EXISTS ix_jobs_tenant_created ON jobs(tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_alert_outbox_claim ON alert_outbox(tenant_id, claim_token);

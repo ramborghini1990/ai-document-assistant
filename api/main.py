@@ -16,8 +16,8 @@ from api.deps import get_principal
 from api.errors import install_error_handlers
 from api.limits import UploadSizeLimitMiddleware
 from api.ratelimit import RateLimiter, RateLimitMiddleware, build_rate_limiter, limit_caller
-from api.routers import (alerts, catalog, chat, dashboard, deadlines, documents, extraction, health, jobs, profile,
-                         reports, review, routing)
+from api.routers import (alerts, catalog, chat, dashboard, deadlines, documents, extraction, health, jobs, privacy,
+                         profile, reports, review, routing)
 from app.logging_config import configure_logging
 from app.services.auth import Authenticator, build_authenticator
 from app.services.bootstrap import build_default_context, ensure_schema, open_database_pool, shutdown_context
@@ -82,7 +82,7 @@ def create_app(context_factory: Optional[Callable[[], ServiceContext]] = None) -
     app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)     # added last = outermost: before the body is read
     app.include_router(health.router)
     for module in (catalog, documents, routing, extraction, jobs, review, reports, deadlines, dashboard, alerts, chat,
-                   profile):
+                   profile, privacy):
         # every /v1 route authenticates, also one that forgets its permission (a test lists them all); the caller limit
         # comes after it, because its key is the verified caller
         app.include_router(module.router, prefix=API_PREFIX, dependencies=[Depends(get_principal), Depends(limit_caller)])

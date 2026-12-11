@@ -104,6 +104,10 @@ def seed(filename="segreto.pdf"):
     repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "riservato@example.com", "sent", tenant_id="a")
     repos.outbox.enqueue([AlertKey("dl-1", "2027-01-31", 30, "email", "riservato@example.com")], tenant_id="a")
     repos.kpis.record("2026-11-30", active=1, overdue=0, due_soon=1, tenant_id="a")
+    stranger = create_user()                       # one erased user: leaves a ledger row and no other row behind
+    repos.conversations.create(stranger, tenant_id="a")
+    repos.privacy.erase_user(stranger, alias_for=lambda ledger_id: "erased:" + ledger_id, requested_by="admin",
+                             tenant_id="a")
     return repos, user, doc
 
 

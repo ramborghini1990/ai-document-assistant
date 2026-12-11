@@ -118,11 +118,29 @@ def test_legacy_writers_still_work_after_migration_and_are_stamped_by_the_next_e
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox", "kpi_snapshots"])
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox", "kpi_snapshots", "erasure_ledger"])
 def test_ensure_creates_the_tenant_scoped_alert_tables(legacy_db, table):
     assert _columns(legacy_db, table) == {}
     ensure_storage_tables()
     assert _columns(legacy_db, table)["tenant_id"]["notnull"] == 1
+
+
+@pytest.mark.offline
+def test_the_erasure_ledger_is_append_only_and_refuses_an_unknown_kind(legacy_db):
+    ensure_storage_tables()
+    insert = ("INSERT INTO erasure_ledger (id, tenant_id, subject_kind, alias, requested_by, erased_at, counts_json) "
+              "VALUES (?, 't', ?, 'erased:x', 'admin', '2026-12-11T00:00:00.000000+00:00', '{}')")
+    conn = sqlite3.connect(legacy_db)
+    try:
+        conn.execute(insert, ("1", "user"))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert, ("2", "document"))
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("UPDATE erasure_ledger SET alias = 'y'")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("DELETE FROM erasure_ledger")
+    finally:
+        conn.close()
 
 
 @pytest.mark.offline

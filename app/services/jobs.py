@@ -25,7 +25,7 @@ from app.services import ingestion
 from app.services.context import ServiceContext
 from app.services.errors import (AccessDenied, AmbiguousDocumentNames, AnswerFailed, AuthenticationFailed,
                                  AuthUnavailable, DeadlineIdConflict, DispatchBlocked, DocumentIdConflict,
-                                 ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments, NotFound,
+                                 ErasureNotConfigured, ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments, NotFound,
                                  ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
 from app.services.ports import JobQueue, UploadStaging
 from app.services.results import ExtractionOutcome, IngestResult, JobView, Route
@@ -47,6 +47,7 @@ ERROR_CODES: Tuple[Tuple[Type[BaseException], str], ...] = (
     (DocumentIdConflict, "document_id_conflict"),
     (DeadlineIdConflict, "deadline_id_conflict"),
     (DispatchBlocked, "dispatch_blocked"),
+    (ErasureNotConfigured, "erasure_not_configured"),
     (AnswerFailed, "answer_failed"),
     (JobsUnavailable, "queue_unavailable"),
     (AuthenticationFailed, "not_authenticated"),

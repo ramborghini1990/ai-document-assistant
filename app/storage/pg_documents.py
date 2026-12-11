@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
+from app.domain.privacy import REDACTED_DESCRIPTION
 from app.storage import prepare, rows
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.errors import DocumentIdConflict, NotFound
@@ -86,6 +87,9 @@ class PostgresDocumentRepository:
             # same transaction as the soft delete; review_events are deliberately left alone (audit trail)
             db.execute("UPDATE deadlines SET active = FALSE WHERE active AND source_document_id = %s "
                        "AND tenant_id = %s", scope)
+            # the description was built from field values (a person's name, ADR 0020); the id and the alert history stay
+            db.execute("UPDATE deadlines SET description = %s WHERE source_document_id = %s AND tenant_id = %s",
+                       (REDACTED_DESCRIPTION, *scope))
             db.execute("DELETE FROM document_pages WHERE document_id = %s AND tenant_id = %s", scope)
             db.execute("DELETE FROM document_chunks WHERE document_id = %s AND tenant_id = %s", scope)
             db.execute("DELETE FROM extraction_records WHERE document_id = %s AND tenant_id = %s", scope)

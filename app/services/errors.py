@@ -6,6 +6,7 @@ from typing import Tuple
 # re-exported: presentation layers (UI, API) import errors from services only
 from app.storage.errors import DeadlineIdConflict as DeadlineIdConflict
 from app.storage.errors import DocumentIdConflict as DocumentIdConflict
+from app.storage.errors import ErasureBlocked as ErasureBlocked
 from app.storage.errors import NotFound as NotFound
 
 
@@ -73,3 +74,8 @@ class AuthUnavailable(ServiceError):
 class JobsUnavailable(ServiceError):
     """Background jobs cannot be used right now: no queue is configured, or the queue (broker) refused the job.
     Nothing is left running; a job row that was already created is marked failed."""
+
+
+class ErasureNotConfigured(ServiceError):
+    """`ERASURE_KEY` is missing or unusable, so no alias can be made. Nothing was read for erasure and nothing was changed
+    (ADR 0020). The message never names the value."""

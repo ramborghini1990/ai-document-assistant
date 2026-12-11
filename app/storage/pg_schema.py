@@ -55,7 +55,7 @@ _COUNT_RULE = "FOR SELECT USING (active AND current_setting('{setting}', true) =
 _PROTECTED: Tuple[str, ...] = (
     "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events", "deadlines",
     "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox",
-    "kpi_snapshots", "document_chunks")
+    "kpi_snapshots", "document_chunks", "erasure_ledger")
 
 
 #: The same tables and policy names, for a check that does not create anything (`pg_backup.verify_row_security`).
@@ -257,6 +257,16 @@ _TABLE_STATEMENTS: Tuple[str, ...] = (
   due_soon_count BIGINT NOT NULL,
   PRIMARY KEY (tenant_id, month)
 )""",
+    """CREATE TABLE IF NOT EXISTS erasure_ledger (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK (subject_kind IN ('user', 'recipient')),
+  alias TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  erased_at TEXT COLLATE "C" NOT NULL,
+  counts_json TEXT NOT NULL,
+  seq BIGINT GENERATED ALWAYS AS IDENTITY
+)""",
     "CREATE EXTENSION IF NOT EXISTS vector",
     """CREATE TABLE IF NOT EXISTS document_chunks (
   tenant_id TEXT NOT NULL,
@@ -276,7 +286,16 @@ $$""",
 FOR EACH ROW EXECUTE FUNCTION review_events_append_only()""",
     """CREATE OR REPLACE TRIGGER review_events_no_truncate BEFORE TRUNCATE ON review_events
 FOR EACH STATEMENT EXECUTE FUNCTION review_events_append_only()""",
+    """CREATE OR REPLACE FUNCTION erasure_ledger_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'erasure_ledger is append-only'; END
+$$""",
+    """CREATE OR REPLACE TRIGGER erasure_ledger_no_change BEFORE UPDATE OR DELETE ON erasure_ledger
+FOR EACH ROW EXECUTE FUNCTION erasure_ledger_append_only()""",
+    """CREATE OR REPLACE TRIGGER erasure_ledger_no_truncate BEFORE TRUNCATE ON erasure_ledger
+FOR EACH STATEMENT EXECUTE FUNCTION erasure_ledger_append_only()""",
     "CREATE INDEX IF NOT EXISTS ix_documents_tenant ON documents (tenant_id, uploaded_at)",
+    "CREATE INDEX IF NOT EXISTS ix_review_events_reviewer ON review_events (tenant_id, reviewer_id)",
+    "CREATE INDEX IF NOT EXISTS ix_erasure_ledger_tenant ON erasure_ledger (tenant_id, erased_at)",
     "CREATE INDEX IF NOT EXISTS ix_extraction_records_doc ON extraction_records (document_id, schema_name, position)",
     "CREATE INDEX IF NOT EXISTS ix_review_events_doc ON review_events (tenant_id, document_id, reviewed_at)",
     "CREATE INDEX IF NOT EXISTS ix_deadlines_tenant ON deadlines (tenant_id, due_date) WHERE active",

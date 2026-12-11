@@ -49,3 +49,10 @@ functions, and nothing above this layer touches a repository, the vector index o
 - KPI trend (ADR 0014, `dashboard.py`): compare only with a stored snapshot of the previous month; never rebuild or
   estimate the past. A run whose `today` is not the real date records no snapshot.
 - Tests live in `tests/services/` and use fakes plus the `isolated_database` fixture.
+- Personal data (ADR 0020, `privacy.py`): `export_subject`, `erase_subject`, `search_candidates` and `mask_reviewers`. A subject is named
+  exactly (a user id, or a recipient channel and address); a string found in free text is only reported (places, never text, scope
+  explicit, at least `MIN_SEARCH_CHARS`) and is never erased by match. The pseudonym is `app.domain.privacy.subject_alias` with
+  `get_erasure_key()`; no key is `ErasureNotConfigured` before anything is read or changed, and the key never appears in a message or a
+  log (logs hold kind, alias and counts, never the subject). `review.list_audit_events` is the one reader of `review_events` and passes it
+  through `mask_reviewers`: stored rows never change, and once a tenant has erased a user a missing key fails the read instead of showing
+  the id. The adapter checks `Permission.PRIVACY_MANAGE`; this layer does not.

@@ -78,3 +78,13 @@ Loaded when Claude reads or edits files in this folder.
   no owner that bypasses them). `pg_restore` messages can quote rows: DEBUG only. `backup_cli.py` is the second module here that may import
   `app.logging_config`. There is no per-tenant backup or restore and no API endpoint for either (a permission would be new: ask first).
   Tests: `tests/test_backup_*.py` (offline) and `tests/storage_contract/test_live_backup_restore.py` (`TEST_DATABASE_URL`).
+- Personal data (ADR 0020: `sqlite_privacy.py`, `pg_privacy.py`, `PrivacyRepository`) is the only code that reads or changes the rows of one
+  person across tables: an export is `user_footprint` / `recipient_footprint`, an erasure is `erase_user` / `erase_recipient`, one
+  transaction each, with an `alias_for(ledger_id)` callable that the service gives (storage never sees `ERASURE_KEY`). It never writes
+  `review_events` (a test scans the SQL for any write to it or to `erasure_ledger` other than the ledger `INSERT`), refuses with
+  `ErasureBlocked` while a job of the user is `queued` / `running` or a delivery is `sending`, deletes `pending` / `failed` deliveries of an
+  erased recipient (they must never be sent) and returns `NotFound` for a subject another tenant owns. `erasure_ledger` is append-only
+  (triggers), under row-level security, in `TABLES` of the migration, and holds aliases and counts, never the erased value. Export columns
+  live in `rows.EXPORT_*_COLUMNS` (never a claim token). A new column or table must be classified in `app/domain/privacy.py` `INVENTORY`: a
+  test fails until it is. Setting a job's `requested_by` to an alias is not a status change; a terminal job still never changes status.
+  `mark_removed` also redacts `deadlines.description` of the removed document (`REDACTED_DESCRIPTION`).

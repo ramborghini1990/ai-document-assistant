@@ -21,6 +21,7 @@ from app.services.context import ServiceContext
 from app.services.errors import ReviewRejected, StaleGrid
 from app.services.extraction import Snapshot, build_payload, load_records, read_results
 from app.services.ingestion import live_documents, stored_ids_by_name
+from app.services.privacy import mask_reviewers
 from app.services.results import ReviewOutcome
 from app.storage.errors import NotFound, ResultConflict
 from app.storage.protocols import ResultWrite, ReviewEdit, ReviewEvent, StoredDocument
@@ -354,5 +355,6 @@ def list_audit_events(ctx: ServiceContext, document_id: str, *, schema_name: Opt
     for an id that never existed for this tenant (a foreign tenant's document counts as unknown)."""
     if ctx.repos.documents.get(document_id, tenant_id=ctx.tenant_id, include_removed=True) is None:
         raise NotFound(f"document {document_id!r} not found")
-    return list(ctx.repos.reviews.list_events(document_id, schema_name=schema_name, record_key=record_key,
-                                              tenant_id=ctx.tenant_id))
+    events = ctx.repos.reviews.list_events(document_id, schema_name=schema_name, record_key=record_key,
+                                           tenant_id=ctx.tenant_id)
+    return mask_reviewers(ctx, events)               # an erased reviewer shows as an alias; the rows never change (ADR 0020)

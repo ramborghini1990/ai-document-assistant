@@ -30,6 +30,7 @@ MATRIX = {
     "alerts.send": WRITERS,
     "deadlines.clear": ADMIN_ONLY,
     "profile.write": ADMIN_ONLY,
+    "privacy.manage": ADMIN_ONLY,
 }
 
 

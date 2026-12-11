@@ -99,7 +99,7 @@ Domain logic resides entirely in external JSON files (`schemas/*.json`):
 | **Relational Database** | SQLite (`sqlite3`), optional PostgreSQL (`psycopg`) | SQLite by default (WAL mode). With `DATABASE_URL`, all relational data (documents, results, audit trail, deadlines, jobs, users, company profile, chat, alert recipients and log) moves to PostgreSQL |
 | **Document Parsers** | `pypdf`, `pymupdf`, `python-docx`, `pandas`, `openpyxl`, `Pillow` | Robust multimodal and spreadsheet ingestors |
 | **Charts** | `matplotlib` | Monthly/yearly consumption and cost charts (PNG) embedded in the Excel and Word reports |
-| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (3067/3067 passing) |
+| **Test Framework** | Pytest | Automated test suite with dynamic temp-database isolation (3259/3259 passing) |
 
 ---
 
@@ -401,6 +401,20 @@ The UI, the API and the worker keep a connection pool (per process, `docs/adr/00
 
 A bad value or an unreachable server stops the start. The pool is never used in SQLite mode or by the command line tools.
 
+#### Personal data export and erasure
+`docs/adr/0020-gdpr-personal-data-export-and-erasure.md`. Two routes, admin only (`privacy.manage`), both `POST` with the subject in the
+body: `/v1/privacy/export` (a user, an alert recipient, or the places where a text occurs in the documents you list) and
+`/v1/privacy/erasure` (a user or a recipient; never a text). An erasure deletes the user's conversations and messages, replaces the user
+by a keyed alias on their documents and jobs, deletes the recipient and the deliveries not yet made, replaces the address in the alert log,
+and appends an immutable `erasure_ledger` entry. **The review audit trail is never changed**: an erased reviewer is shown as the alias
+when it is read. The receipt names what stays (`review_events`, `backups`, `logs`, `model_provider`).
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `ERASURE_KEY` | none (required) | At least 32 bytes of a random string. Without it an erasure is `503 erasure_not_configured`. Keep it out of the database, the backups and git, and never change it (it fixes every alias). With it, once a user was erased, the audit trail cannot be read until it is set again |
+
+Details, the body of each request and the steps after a restore: `docs/pilot-setup.md` §6c.
+
 ### 4. Run with Docker Compose
 Six services on one host: `ui` (Streamlit), `api` (FastAPI), `worker` (Celery, two jobs at a time), `beat` (the daily
 alert schedule), `postgres` (16 with `pgvector`: data and vectors) and `redis` (7).
@@ -630,7 +644,7 @@ testpaths: tests
 ...
 tests\worker\test_worker_pool.py ....                                    [100%]
 
-=============== 3067 passed, 8 deselected in 866.77s (0:14:26) ================
+=============== 3259 passed, 8 deselected ================
 ```
 
 The authoritative gate is `python check_health.py` (exit code 0): schema registry, database initialisation, this suite and `mypy --strict`. Tests that need a real PostgreSQL server are opt-in (`TEST_DATABASE_URL`, see `docs/adr/0008-pgvector-index.md`).
@@ -649,7 +663,7 @@ The authoritative gate is `python check_health.py` (exit code 0): schema registr
 * **Streamlit UI runs extraction in its own process:** the background jobs (Celery) are reached through the API; the UI does not submit them.
 
 ### Done in Phase 2
-FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, hybrid retrieval (BM25 + dense, RRF), an optional TLS reverse proxy, backup and restore, and API rate limits. The decisions are in `docs/adr/` (`0001`–`0019`).
+FastAPI `/v1` with bearer-token roles, background jobs, PostgreSQL with row-level security and `pgvector`, Docker Compose, concurrent workers, the alert outbox and scheduler, UI sign-in, the monthly KPI trend, adaptive embedding batches with large-document RAG, hierarchical child records for permit conditions, hybrid retrieval (BM25 + dense, RRF), an optional TLS reverse proxy, backup and restore, API rate limits, and personal data export and erasure. The decisions are in `docs/adr/` (`0001`–`0020`).
 
 ### Planned
 * **Internal compliance & regulatory database:** company authorizations, past audits and statutory texts (D.Lgs. 81/08, D.Lgs. 152/06, DM 02/09/2021) as local ground truth.

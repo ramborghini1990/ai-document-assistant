@@ -93,6 +93,10 @@ def seed():
         repos.jobs.update_progress(running.job_id, 1, 3, tenant_id=tenant)
         repos.jobs.mark_succeeded(done.job_id, {"ok": True}, tenant_id=tenant)
         repos.jobs.mark_failed(failed.job_id, "code", "messaggio", tenant_id=tenant)
+    stranger = create_user()                                 # one erased user: a ledger row, no other row left behind
+    repos.conversations.create(stranger, tenant_id="a")
+    repos.privacy.erase_user(stranger, alias_for=lambda ledger_id: f"erased:{ledger_id}", requested_by="admin",
+                             tenant_id="a")
     legacy_user = create_user()                              # legacy writers: other timestamp format, no tenant column
     create_document(legacy_user, "vecchio.pdf")
     upsert_deadline("dl-legacy", "module_x", "schema_x", "campo", "descrizione", "2027-01-31", [7],

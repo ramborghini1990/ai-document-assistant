@@ -190,11 +190,35 @@ Procedures and every variable: `README.md`, "TLS reverse proxy", "Backup and res
 # API_RATE_LIMIT_PER_IP_PER_MINUTE=600
 # API_RATE_LIMIT_PER_CALLER_PER_MINUTE=300
 
+# --- Personal data erasure (ADR 0020). REQUIRED for POST /v1/privacy/erasure and, once a user was erased, for the audit trail
+# --- read. At least 32 characters, random, never changed afterwards, never in git or in a backup (see section 6c).
+# ERASURE_KEY=<a long random string>
+
 # --- Backups: do NOT set BACKUP_DATABASE_URL in this file. Compose hands every setting of .env to the application
 # --- containers, and this URL holds the administrator's password. Export it in the shell that runs
 # --- `python -m app.storage.backup_cli postgres ...` (the tool refuses to start if .env defines it):
 # ---   export BACKUP_DATABASE_URL='postgresql://app:<POSTGRES_PASSWORD, url-encoded>@postgres:5432/app'
 ```
+
+## 6c. Personal data export and erasure (ADR 0020)
+
+Admin only (`privacy.manage`). Both calls are `POST` with the subject in the body.
+
+1. **Set `ERASURE_KEY`** (block above) before the first erasure: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+   Keep it in a secret store or the git-ignored `.env`, **not** in the database, a backup or the repository, and never change it: a new
+   key changes every alias, so earlier erasures stop being masked. Lose it and the audit trail of a tenant that has erased a user
+   cannot be read (fails closed) until the key is restored.
+2. **Export** what the tenant stores about a person: `{"kind": "user", "subject": "<the id in the token>"}`, or
+   `{"kind": "recipient", "channel": "email", "subject": "name@example.org"}`, or, to find where a name occurs in documents,
+   `{"kind": "text", "subject": "Mario Rossi", "document_ids": ["<id>", "..."]}` (places only, never the text; an empty list searches nothing).
+3. **Erase** with the same body without `text`. It answers `409 erasure_blocked` while a job of the user is queued or running or an alert
+   to the recipient is being sent: try again later. Run it when no alert dispatch is running.
+4. **Read the receipt.** It lists the counts and what stays on purpose: `review_events` (immutable audit trail, shown with the alias, not
+   deleted), `backups`, `logs` and `model_provider`. Whether keeping the audit trail is lawful for your case is for your data protection
+   officer to confirm. Also delete the person's account at the identity provider, or they can sign in again.
+5. **A name inside a document** is not matched to a person by the system. Export the candidates, decide, and remove the document
+   (`DELETE /v1/documents/{id}`: pages, chunks, records and deadlines go; the deadline text becomes `[rimosso]`).
+6. **After a restore** of a backup, repeat the erasures made since that backup was taken, from your own request log.
 
 ## 7. Open points of this change
 
@@ -202,7 +226,7 @@ Procedures and every variable: `README.md`, "TLS reverse proxy", "Backup and res
 - Not run: any provider other than Keycloak; a redirect URL on a real host name over TLS; alert delivery with a real SMTP or
   Twilio account; more than one browser session at once; a restart of the stack with data in it (earlier milestones did it).
 
-## 8. Not ready for real users yet (ranked by risk; items 1, 3 and 5 are partly built, see each)
+## 8. Not ready for real users yet (ranked by risk; items 1, 2, 3 and 5 are partly built, see each)
 
 1. **TLS: built, partly proven (ADR 0019).** `docker-compose.tls.yml` puts a Caddy proxy in front of the UI and the API. Run on
    2026-12-10 on Docker Desktop with `tls internal`: HTTPS with the security headers, `/v1` and `/health` to the API and everything
@@ -210,10 +234,12 @@ Procedures and every variable: `README.md`, "TLS reverse proxy", "Backup and res
    **Not run:** a certificate from a real CA on a real host name, ACME, the OIDC redirect on an `https://` host, WebSocket behaviour of
    the UI through the proxy during a real session, certificate renewal, `PROXY_HSTS` set to a year. On Docker Desktop every client
    looks like the NAT gateway; the client address is real on a Linux host.
-2. **Personal data and the model provider.** Document text leaves for Google's model API; the pilot needs a data-processing
-   agreement and a decision on where the data may go (the on-prem model is Phase 3). Deletion covers a document (chunks, pages and
-   extracted records, deadlines) but not conversations or chat messages, and the review trail is append-only by design: there is
-   no way to answer an erasure or export request for a person, and no retention rule. Needs a policy first, then code.
+2. **Personal data and the model provider: export and erasure built (ADR 0020), policy open.** Export and erasure of a user or an alert
+   recipient exist (section 6c; offline tests, SQLite proven, PostgreSQL proven only by statement tests unless the live contract suite
+   was run). **Still open:** a data-processing agreement with the model provider and a decision on where the data may go (document text
+   leaves for Google's model API; the on-prem model is Phase 3); a retention rule and schedule (backups keep erased data until they
+   expire); the data protection officer's confirmation that keeping `review_events` is lawful; erasure of a name found in free text
+   (reported, never matched); existing logs (a dry-run alert logs addresses); a tenant offboarding; the identity provider's own account.
 3. **Backups: built and rehearsed, not scheduled (ADR 0019).** `python -m app.storage.backup_cli` backs up and restores both stores;
    the PostgreSQL round trip (back up, drop the database, restore, same rows for two tenants, row-level security and the append-only
    trigger intact) passed against `pgvector/pgvector:pg16`. **Still open:** a schedule (cron or the host's task scheduler), copies off

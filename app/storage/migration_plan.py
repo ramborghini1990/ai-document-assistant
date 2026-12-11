@@ -79,6 +79,7 @@ TABLES: Tuple[TableSpec, ...] = (
           "attempts:int8 last_error? created_at updated_at"),
     _spec("kpi_snapshots", "tenant_id month",
           "tenant_id month taken_on active_count:int8 overdue_count:int8 due_soon_count:int8"),
+    _spec("erasure_ledger", "id", "id tenant_id subject_kind alias requested_by erased_at counts_json"),
 )
 SPECS: Mapping[str, TableSpec] = {t.name: t for t in TABLES}
 #: `page_text` columns, where NUL is allowed: table -> (portable name, name of the UTF-8 `BYTEA` column in PostgreSQL).
@@ -207,6 +208,7 @@ _CONTENT: Mapping[str, Mapping[str, Tuple[bool, Callable[[Any], object]]]] = {
     "review_events": {"old_json": (True, FieldValue.from_dict), "new_json": (True, FieldValue.from_dict)},
     "deadlines": {"thresholds": (True, lambda v: prepare.thresholds("deadline", v))},
     "jobs": {"status": (False, _job_status), "params_json": (True, _object), "result_json": (True, _object)},
+    "erasure_ledger": {"counts_json": (True, _object)},
     "alert_outbox": {"status": (False, _delivery_state)},
     "kpi_snapshots": {"month": (False, prepare.month), "taken_on": (False, prepare.observation_day)},
 }

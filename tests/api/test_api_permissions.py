@@ -45,6 +45,8 @@ OPERATIONS = {
     ("POST", "/v1/chat/ask"): P.CHAT_USE,
     ("GET", "/v1/profile"): P.READ,
     ("PUT", "/v1/profile"): P.PROFILE_WRITE,
+    ("POST", "/v1/privacy/export"): P.PRIVACY_MANAGE,
+    ("POST", "/v1/privacy/erasure"): P.PRIVACY_MANAGE,
 }
 
 

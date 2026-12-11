@@ -9,7 +9,7 @@ from app.storage import pg_schema
 TABLES = ("users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
           "deadlines", "jobs", "company_profile",
           "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox", "kpi_snapshots",
-          "document_chunks")
+          "erasure_ledger", "document_chunks")
 DDL = "\n".join(pg_schema.STATEMENTS)
 
 
@@ -48,6 +48,20 @@ def test_review_events_reject_update_delete_and_truncate():
     assert "RAISE EXCEPTION 'review_events is append-only'" in DDL
     assert re.search(r"BEFORE UPDATE OR DELETE ON review_events\s+FOR EACH ROW", DDL)
     assert re.search(r"BEFORE TRUNCATE ON review_events\s+FOR EACH STATEMENT", DDL)
+
+
+@pytest.mark.offline
+def test_erasure_ledger_rejects_update_delete_and_truncate():
+    assert "RAISE EXCEPTION 'erasure_ledger is append-only'" in DDL
+    assert re.search(r"BEFORE UPDATE OR DELETE ON erasure_ledger\s+FOR EACH ROW", DDL)
+    assert re.search(r"BEFORE TRUNCATE ON erasure_ledger\s+FOR EACH STATEMENT", DDL)
+
+
+@pytest.mark.offline
+def test_erasure_ledger_is_row_protected_and_holds_no_raw_subject_column():
+    assert "erasure_ledger" in pg_schema.PROTECTED_TABLES
+    columns = _table("erasure_ledger")
+    assert "alias TEXT NOT NULL" in columns and "subject TEXT" not in columns.replace("subject_kind TEXT", "")
 
 
 @pytest.mark.offline

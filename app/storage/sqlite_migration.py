@@ -44,6 +44,8 @@ _SELECTS: Dict[str, str] = {
                     "ORDER BY rowid",
     "kpi_snapshots": "SELECT tenant_id, month, taken_on, active_count, overdue_count, due_soon_count "
                      "FROM kpi_snapshots ORDER BY rowid",
+    "erasure_ledger": "SELECT id, tenant_id, subject_kind, alias, requested_by, erased_at, counts_json "
+                      "FROM erasure_ledger ORDER BY rowid",
 }
 
 

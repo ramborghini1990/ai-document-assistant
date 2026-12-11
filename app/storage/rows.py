@@ -9,8 +9,9 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol
 from app.domain.alerts import AlertKey
 from app.domain.jobs import JobStatus
 from app.domain.models import ExtractionResult, FieldValue, Record
-from app.storage.protocols import (ChunkMatch, ChunkText, ReviewEvent, StoredConversation, StoredDeadline, StoredDocument, StoredJob,
-                                   StoredKpiSnapshot, StoredMessage, StoredProfile, StoredRecipient)
+from app.storage.protocols import (ChunkMatch, ChunkText, LedgerEntry, ReviewEvent, StoredConversation,
+                                   StoredDeadline, StoredDocument, StoredJob, StoredKpiSnapshot, StoredMessage,
+                                   StoredProfile, StoredRecipient)
 
 DOCUMENT_COLUMNS = "id, tenant_id, user_id, filename, uploaded_at, removed_at"
 DEADLINE_COLUMNS = ("id, tenant_id, module_id, schema_name, field_name, description, due_date, thresholds, active, "
@@ -24,6 +25,19 @@ CONVERSATION_COLUMNS = "id, tenant_id, user_id, document_id, created_at"
 MESSAGE_COLUMNS = "id, tenant_id, conversation_id, role, content, created_at"
 RECIPIENT_COLUMNS = "id, tenant_id, channel, address, active"
 ALERT_KEY_COLUMNS = "deadline_id, due_date, threshold_days, channel, recipient"
+LEDGER_COLUMNS = "id, tenant_id, subject_kind, alias, requested_by, erased_at, counts_json"
+# what an export shows of a subject's rows (ADR 0020): ids, display values and times, never a secret such as a claim token
+EXPORT_DOCUMENT_COLUMNS = "id, filename, uploaded_at, removed_at"
+EXPORT_CONVERSATION_COLUMNS = "id, document_id, created_at"
+EXPORT_MESSAGE_COLUMNS = "id, conversation_id, role, content, created_at"
+EXPORT_EVENT_COLUMNS = ("id, document_id, schema_name, record_key, field_name, old_json, new_json, reviewed_at, "
+                        "reason")
+EXPORT_JOB_COLUMNS = "id, kind, status, created_at, started_at, finished_at"
+EXPORT_RECIPIENT_COLUMNS = "id, channel, address, active"
+EXPORT_LOG_COLUMNS = "id, deadline_id, due_date, threshold_days, status, error, sent_at"
+EXPORT_OUTBOX_COLUMNS = ("id, deadline_id, due_date, threshold_days, status, attempts, last_error, created_at, "
+                         "updated_at")
+EXPORT_LEDGER_COLUMNS = "id, subject_kind, alias, erased_at"
 KPI_COLUMNS = "tenant_id, month, taken_on, active_count, overdue_count, due_soon_count"
 
 
@@ -95,6 +109,25 @@ def to_message(row: Row, content: str) -> StoredMessage:
 def to_recipient(row: Row) -> StoredRecipient:
     return StoredRecipient(recipient_id=str(row["id"]), tenant_id=str(row["tenant_id"]), channel=str(row["channel"]),
                            address=str(row["address"]), active=bool(row["active"]))
+
+
+def to_ledger_entry(row: Row) -> LedgerEntry:
+    try:
+        counts = json.loads(row["counts_json"])
+        if not isinstance(counts, dict) or not all(isinstance(v, int) for v in counts.values()):
+            raise ValueError("not an object of integers")
+    except ValueError as exc:
+        raise ValueError(f"erasure_ledger[{row['id']}].counts_json is not valid: {exc}") from None
+    return LedgerEntry(ledger_id=str(row["id"]), tenant_id=str(row["tenant_id"]), subject_kind=str(row["subject_kind"]),
+                       alias=str(row["alias"]), requested_by=str(row["requested_by"]), erased_at=str(row["erased_at"]),
+                       counts=MappingProxyType(dict(counts)))
+
+
+def plain(row: Row, columns: str, **decoded: Any) -> Dict[str, Any]:
+    """The listed columns of a row as a plain dict (for an export). A column given in `decoded` takes that value, so a
+    backend can pass text it decoded itself, as for `to_message`."""
+    names = [c.strip() for c in columns.split(",")]
+    return {name: decoded[name] if name in decoded else row[name] for name in names}
 
 
 def to_alert_key(row: Row) -> AlertKey:

@@ -9,7 +9,7 @@ Rules shared by every method:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from app.domain.alerts import AlertKey, DeliveryState, OutboxClaim
 from app.domain.jobs import JobStatus
@@ -534,4 +534,71 @@ class JobRepository(Protocol):
                       error_message: str, tenant_id: Optional[str] = None) -> bool:
         """Fail the job when it is still in `status` (`queued` or `running`) and has shown no sign of life for that
         long: `queued` counts from creation, `running` from its last heartbeat. Measured with the repository clock."""
+        ...
+
+
+# ----------------------------------------------------------------------------- personal data (ADR 0020)
+@dataclass(frozen=True)
+class Footprint:
+    """Everything stored about one subject in one tenant, by source table. A row is a plain mapping of column to stored
+    value (no secrets such as claim tokens). An empty footprint means the subject is unknown to the tenant."""
+
+    sections: Mapping[str, Tuple[Mapping[str, Any], ...]]
+
+    def is_empty(self) -> bool:
+        return not any(self.sections.values())
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    """One line of the append-only `erasure_ledger`: who asked, when, the alias that replaced the subject and how many
+    rows each step changed. It never holds the erased value."""
+
+    ledger_id: str
+    tenant_id: str
+    subject_kind: str
+    alias: str
+    requested_by: str
+    erased_at: str
+    counts: Mapping[str, int]
+
+
+class PrivacyRepository(Protocol):
+    """Export and erasure of one subject's personal data, inside one tenant (ADR 0020).
+
+    An erasure is one transaction: all of it or nothing. `alias_for` receives the id of the ledger entry about to be
+    written and returns the alias that replaces the subject (the service computes it with its key; storage never sees
+    the key). `review_events` is never changed: its rows are counted as retained.
+
+    Raises `ValueError` for a blank subject, `NotFound` when the tenant holds nothing about it (another tenant's rows
+    do not count) and `ErasureBlocked` while a job of the user is queued or running, or an alert to the recipient is
+    being sent. Nothing is changed in the last two cases."""
+
+    def user_footprint(self, user_id: str, *, tenant_id: Optional[str] = None) -> Footprint:
+        """Documents, conversations with their messages, review events and jobs of the user, and ledger entries they
+        requested."""
+        ...
+
+    def recipient_footprint(self, channel: str, address: str, *, tenant_id: Optional[str] = None) -> Footprint:
+        """The recipient row, its alert log entries and its delivery outbox rows."""
+        ...
+
+    def erase_user(self, user_id: str, *, alias_for: Callable[[str], str], requested_by: str,
+                   tenant_id: Optional[str] = None) -> LedgerEntry:
+        """Delete the user's conversations and messages; replace the user by the alias on their documents and jobs;
+        drop their `users` row when nothing else refers to it; append the ledger entry."""
+        ...
+
+    def erase_recipient(self, channel: str, address: str, *, alias_for: Callable[[str], str], requested_by: str,
+                        tenant_id: Optional[str] = None) -> LedgerEntry:
+        """Delete the recipient and its pending or failed deliveries (they must never be sent); replace the address by
+        the alias in the alert log and in the other deliveries; append the ledger entry."""
+        ...
+
+    def list_ledger(self, *, tenant_id: Optional[str] = None) -> List[LedgerEntry]:
+        """Oldest first."""
+        ...
+
+    def erased_users(self, *, tenant_id: Optional[str] = None) -> Mapping[str, str]:
+        """alias -> the time of the latest erasure of that user, for masking the audit trail."""
         ...
