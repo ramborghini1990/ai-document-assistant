@@ -194,6 +194,13 @@ Procedures and every variable: `README.md`, "TLS reverse proxy", "Backup and res
 # --- read. At least 32 characters, random, never changed afterwards, never in git or in a backup (see section 6c).
 # ERASURE_KEY=<a long random string>
 
+# --- Model quota per tenant and calendar month (ADR 0021). Unset means unlimited (usage is still counted); 0 allows nothing.
+# --- A blank or malformed value stops the call, it never becomes "unlimited". Restart the API and the workers to change one.
+# MODEL_QUOTA_EXTRACTION_MONTHLY=500         # (document, schema) extractions
+# MODEL_QUOTA_EMBEDDING_MONTHLY=2000         # embedding requests while documents are uploaded
+# MODEL_QUOTA_ANSWER_MONTHLY=3000            # chat answers
+# MODEL_QUOTA_TENANT_OVERRIDES={"acme": {"answer": 10000, "extraction": null}}   # per tenant id; null lifts the limit
+
 # --- Backups: do NOT set BACKUP_DATABASE_URL in this file. Compose hands every setting of .env to the application
 # --- containers, and this URL holds the administrator's password. Export it in the shell that runs
 # --- `python -m app.storage.backup_cli postgres ...` (the tool refuses to start if .env defines it):
@@ -220,8 +227,18 @@ Admin only (`privacy.manage`). Both calls are `POST` with the subject in the bod
    (`DELETE /v1/documents/{id}`: pages, chunks, records and deadlines go; the deadline text becomes `[rimosso]`).
 6. **After a restore** of a backup, repeat the erasures made since that backup was taken, from your own request log.
 
+## 6d. Model quota per tenant (ADR 0021)
+
+A tenant can use a monthly number of model operations per kind (block in 6b). Over the limit, the call is refused **before** the model
+is called: the API answers `429 quota_exceeded` (a job fails with the same code, the UI shows the message). A failed operation is given
+back; a retry or a key rotation inside one operation counts once. Not counted: OCR of scanned pages (the first follow-up of the ADR) and
+tokens. Usage is in the table `model_usage` (`tenant_id`, `period` such as `2026-12`, `kind`, `used`); to see it, query that table as the
+administrator. A tenant that has used its allowance gets it back on the first day of the next month; to give it more now, raise its
+override and restart.
+
 ## 7. Open points of this change
 
+- `.env.example` of ADR 0021: the `MODEL_QUOTA_*` block of 6b was pasted by the user (I cannot read that file and did not check it).
 - `.env.example` was not updated: my permissions deny reading and editing it. Paste the block of section 3 into it.
 - Not run: any provider other than Keycloak; a redirect URL on a real host name over TLS; alert delivery with a real SMTP or
   Twilio account; more than one browser session at once; a restart of the stack with data in it (earlier milestones did it).

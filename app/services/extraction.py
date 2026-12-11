@@ -5,7 +5,8 @@ truth: `load_payload` rebuilds the aggregated `{module: {schema: result}}` view 
 A result is replaced by compare-and-set together with the audit of the edits it discards (`replace_results`,
 ADR 0011): other processes write the same documents.
 Worker threads run only the injected `extract_fn` (checked per record); every repository write is done afterwards on
-the calling thread.
+the calling thread. The same goes for the model quota (ADR 0021): one `extraction` unit per (document, schema), taken on
+the calling thread before the batch starts and given back for each task that failed.
 """
 from __future__ import annotations
 
@@ -13,8 +14,10 @@ import logging
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.domain.models import ExtractionResult, FieldStatus, FieldValue, Record
+from app.domain.quota import QuotaKind
 from app.extraction.pipeline import pending_tasks, run_batch_extraction
 from app.extraction.registry import resolve_schema
+from app.services import quota
 from app.services.context import ServiceContext
 from app.services.errors import ExtractionFailed, NoDocuments, ReviewRejected
 from app.services.ingestion import live_documents, stored_ids_by_name
@@ -262,6 +265,22 @@ def _evict(ctx: ServiceContext, doc: StoredDocument, route: Route) -> bool:
     return True
 
 
+def _metered_batch(ctx: ServiceContext, tasks: Sequence[Any],
+                   run: Callable[[], Mapping[Route, Dict[str, Any]]]) -> Mapping[Route, Dict[str, Any]]:
+    """Run a batch of `tasks` (one model operation each) against the tenant's quota (ADR 0021). The units are taken here, on
+    the calling thread, before the first model call: a batch that does not fit raises `QuotaExceeded` and runs nothing. A
+    task that failed is given back, and so is the whole batch when `run` raises; a result that is delivered stays counted
+    even if saving it fails afterwards, because the model did the work."""
+    reservation = quota.reserve(ctx, QuotaKind.EXTRACTION, len(tasks))
+    try:
+        results = run()
+    except BaseException:
+        quota.refund(ctx, reservation)
+        raise
+    quota.refund(ctx, reservation, sum(len(res.get("errors") or {}) for res in results.values()))
+    return results
+
+
 def _pages(ctx: ServiceContext, docs: Sequence[StoredDocument]) -> Dict[str, List[Dict[str, Any]]]:
     return {d.filename: [dict(p) for p in ctx.repos.documents.get_pages(d.document_id, tenant_id=ctx.tenant_id)]
             for d in docs}
@@ -289,8 +308,8 @@ def run_manual_extraction(ctx: ServiceContext, document_ids: Sequence[str], modu
         if on_progress:
             on_progress(done, total, doc, err)
 
-    results = run_batch_extraction(tasks, _pages(ctx, docs), max_workers=1, on_progress=progress,
-                                   extract_fn=_checked(ctx.extract_fn), doc_ids=ids)
+    results = _metered_batch(ctx, tasks, lambda: run_batch_extraction(
+        tasks, _pages(ctx, docs), max_workers=1, on_progress=progress, extract_fn=_checked(ctx.extract_fn), doc_ids=ids))
     total, errors, changed, _done = _persist_batch(ctx, results, by_name)
     return ExtractionOutcome(n_tasks=len(tasks), total_records=total, errors=errors,
                              changed_routes=tuple(changed), routed_to={})
@@ -332,8 +351,9 @@ def run_pipeline_extraction(ctx: ServiceContext, document_ids: Sequence[str],
     errors: Dict[str, str] = {}
     total = 0
     if tasks:
-        results = run_batch_extraction(tasks, _pages(ctx, docs), max_workers=3, on_progress=on_task,
-                                       extract_fn=_checked(ctx.extract_fn), doc_ids=ids)
+        results = _metered_batch(ctx, tasks, lambda: run_batch_extraction(
+            tasks, _pages(ctx, docs), max_workers=3, on_progress=on_task, extract_fn=_checked(ctx.extract_fn),
+            doc_ids=ids))
         total, errors, saved_routes, done = _persist_batch(ctx, results, by_name)
         for route in saved_routes:
             if route not in changed:

@@ -2,13 +2,16 @@
 Centralized Configuration Module.
 Loads environment variables and exposes unified settings with production defaults.
 """
+import json
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
+
+from app.domain.quota import Limit, QuotaKind, QuotaLimits, parse_kinds
 
 # بارگذاری خودکار متغیرهای محیطی از فایل .env در ریشه پروژه
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -314,6 +317,35 @@ def get_rag_retrieval_settings() -> RagRetrievalSettings:
     if pool > RAG_HYBRID_POOL_MAX:
         raise ValueError(f"RAG_HYBRID_POOL must be between 1 and {RAG_HYBRID_POOL_MAX} (got {pool}).")
     return RagRetrievalSettings(mode=mode, rrf_k=_whole_number_env("RAG_RRF_K", 60, 1), pool=pool)
+
+
+# --- Per-tenant model quota (ADR 0021). Read from the environment on every call. ---
+def get_model_quota_limits() -> QuotaLimits:
+    """Monthly model quota per tenant: `MODEL_QUOTA_EXTRACTION_MONTHLY`, `MODEL_QUOTA_EMBEDDING_MONTHLY` and
+    `MODEL_QUOTA_ANSWER_MONTHLY` (a whole number of at least 0, `0` meaning none allowed; unset means unlimited), and
+    `MODEL_QUOTA_TENANT_OVERRIDES`, a JSON object `{"<tenant id>": {"<kind>": <limit or null>}}` that replaces the
+    default of that tenant and kind (`null` lifts it). A blank value, a bad number, malformed JSON or an unknown kind is a
+    configuration error: a quota never silently becomes "unlimited"."""
+    defaults: Dict[QuotaKind, Limit] = {}
+    for kind in QuotaKind:
+        name = f"MODEL_QUOTA_{kind.name}_MONTHLY"
+        raw = os.getenv(name)
+        if raw is not None:
+            defaults[kind] = _whole_number_env(name, 0, 0)
+    raw_overrides = os.getenv("MODEL_QUOTA_TENANT_OVERRIDES")
+    overrides: Dict[str, Dict[QuotaKind, Limit]] = {}
+    if raw_overrides is not None:
+        try:
+            parsed = json.loads(raw_overrides)
+        except ValueError:
+            raise ValueError("MODEL_QUOTA_TENANT_OVERRIDES must be a JSON object.") from None
+        if not isinstance(parsed, dict):
+            raise ValueError("MODEL_QUOTA_TENANT_OVERRIDES must be a JSON object.")
+        for tenant, per_kind in parsed.items():
+            if not tenant.strip() or not isinstance(per_kind, dict):
+                raise ValueError("MODEL_QUOTA_TENANT_OVERRIDES must map a tenant id to an object of limits.")
+            overrides[tenant] = parse_kinds(per_kind, f"MODEL_QUOTA_TENANT_OVERRIDES[{tenant!r}]")
+    return QuotaLimits(defaults=defaults, overrides=overrides)
 
 
 # --- Worker concurrency (ADR 0011). Read from the environment on every call. ---

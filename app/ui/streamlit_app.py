@@ -45,7 +45,7 @@ from app.services.context import ServiceContext
 from app.services.dashboard import deadline_overview
 from app.services.deadlines import clear_registry, sync_deadlines
 from app.services.errors import (AmbiguousDocumentNames, DispatchBlocked, ExtractionFailed, InvalidRecipient,
-                                 NoDocuments, NotFound, ReviewRejected, StaleGrid)
+                                 NoDocuments, NotFound, QuotaExceeded, ReviewRejected, StaleGrid)
 from app.services.extraction import load_payload, run_manual_extraction, run_pipeline_extraction
 from app.services.identity import ensure_user
 from app.services.ingestion import (ingest_document, list_workspace, remove_document, workspace,
@@ -217,7 +217,7 @@ def render_platform_pipeline(ctx: ServiceContext, principal: Principal, docs, pr
 
                     try:
                         outcome = run_pipeline_extraction(ctx, ids, effective, ss.routed_to, on_task=on_task)
-                    except (AmbiguousDocumentNames, ExtractionFailed, ReviewRejected) as exc:
+                    except (AmbiguousDocumentNames, ExtractionFailed, QuotaExceeded, ReviewRejected) as exc:
                         status.update(label="Analisi non eseguita", state="error", expanded=True)
                         st.error(str(exc))
                         return
@@ -700,7 +700,7 @@ def render_ui():
 
                 try:
                     outcome = run_manual_extraction(ctx, chosen, mid, schema_name, on_progress=on_extract_progress)
-                except (AmbiguousDocumentNames, ExtractionFailed, NoDocuments, ReviewRejected) as exc:
+                except (AmbiguousDocumentNames, ExtractionFailed, NoDocuments, QuotaExceeded, ReviewRejected) as exc:
                     st.error(str(exc))
                 else:
                     bar.progress(0.95, text="Consolidamento dei record e validazione dello schema (95%)…")

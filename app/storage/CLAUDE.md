@@ -78,6 +78,10 @@ Loaded when Claude reads or edits files in this folder.
   no owner that bypasses them). `pg_restore` messages can quote rows: DEBUG only. `backup_cli.py` is the second module here that may import
   `app.logging_config`. There is no per-tenant backup or restore and no API endpoint for either (a permission would be new: ask first).
   Tests: `tests/test_backup_*.py` (offline) and `tests/storage_contract/test_live_backup_restore.py` (`TEST_DATABASE_URL`).
+- `model_usage` (ADR 0021: `sqlite_usage.py`, `pg_usage.py`, `ModelUsageRepository`): one counter per tenant, `YYYY-MM` period and kind (an
+  opaque string here). `reserve` is one conditional upsert (`... WHERE used + n <= limit`) and returns `False` with nothing changed when it does
+  not fit; never read, then write. `release` floors at zero and creates nothing. The limit is the caller's argument: this layer never reads
+  the configuration. Tests: `tests/storage_contract/test_contract_usage.py` (includes a 20-thread race).
 - Personal data (ADR 0020: `sqlite_privacy.py`, `pg_privacy.py`, `PrivacyRepository`) is the only code that reads or changes the rows of one
   person across tables: an export is `user_footprint` / `recipient_footprint`, an erasure is `erase_user` / `erase_recipient`, one
   transaction each, with an `alias_for(ledger_id)` callable that the service gives (storage never sees `ERASURE_KEY`). It never writes

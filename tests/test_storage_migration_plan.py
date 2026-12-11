@@ -61,6 +61,7 @@ def snapshot(**overrides):
                           "created_at": STAMP, "updated_at": STAMP}],
         "kpi_snapshots": [{"tenant_id": "a", "month": "2026-11", "taken_on": "2026-11-30", "active_count": 3,
                            "overdue_count": 1, "due_soon_count": 2}],
+        "model_usage": [{"tenant_id": "a", "period": "2026-11", "kind": "extraction", "used": 4}],
         "erasure_ledger": [{"id": "era-1", "tenant_id": "a", "subject_kind": "user", "alias": "erased:abc",
                             "requested_by": "admin", "erased_at": STAMP, "counts_json": "{\"documents\": 1}"}],
     }
@@ -92,7 +93,7 @@ def test_tables_are_ordered_parents_first():
     assert [t.name for t in mp.TABLES] == [
         "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
         "deadlines", "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log",
-        "alert_outbox", "kpi_snapshots", "erasure_ledger"]
+        "alert_outbox", "kpi_snapshots", "erasure_ledger", "model_usage"]
 
 
 @pytest.mark.offline

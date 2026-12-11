@@ -72,7 +72,7 @@ class FakeTarget:
 
     def fetch(self, table, wanted):
         assert self.database.has_schema, "reading a table that does not exist"
-        key = "tenant_id" if table in ("company_profile", "kpi_snapshots") else "id"     # keyed by tenant
+        key = "tenant_id" if table in ("company_profile", "kpi_snapshots", "model_usage") else "id"     # keyed by tenant
         scope = {"alert_recipients": "tenant_id", "alert_log": "deadline_id", "alert_outbox": "deadline_id"}.get(table)
         return [dict(r) for r in self.tables.get(table, [])
                 if r.get(key) in wanted.ids or r.get("document_id") in wanted.document_ids
@@ -104,6 +104,7 @@ def seed(filename="segreto.pdf"):
     repos.alert_log.record("dl-1", "2027-01-31", 7, "email", "riservato@example.com", "sent", tenant_id="a")
     repos.outbox.enqueue([AlertKey("dl-1", "2027-01-31", 30, "email", "riservato@example.com")], tenant_id="a")
     repos.kpis.record("2026-11-30", active=1, overdue=0, due_soon=1, tenant_id="a")
+    repos.usage.reserve("2026-11", "extraction", 4, limit=None, tenant_id="a")
     stranger = create_user()                       # one erased user: leaves a ledger row and no other row behind
     repos.conversations.create(stranger, tenant_id="a")
     repos.privacy.erase_user(stranger, alias_for=lambda ledger_id: "erased:" + ledger_id, requested_by="admin",

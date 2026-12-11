@@ -55,7 +55,7 @@ _COUNT_RULE = "FOR SELECT USING (active AND current_setting('{setting}', true) =
 _PROTECTED: Tuple[str, ...] = (
     "users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events", "deadlines",
     "jobs", "company_profile", "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox",
-    "kpi_snapshots", "document_chunks", "erasure_ledger")
+    "kpi_snapshots", "document_chunks", "erasure_ledger", "model_usage")
 
 
 #: The same tables and policy names, for a check that does not create anything (`pg_backup.verify_row_security`).
@@ -266,6 +266,13 @@ _TABLE_STATEMENTS: Tuple[str, ...] = (
   erased_at TEXT COLLATE "C" NOT NULL,
   counts_json TEXT NOT NULL,
   seq BIGINT GENERATED ALWAYS AS IDENTITY
+)""",
+    """CREATE TABLE IF NOT EXISTS model_usage (
+  tenant_id TEXT NOT NULL,
+  period TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  used BIGINT NOT NULL CHECK (used >= 0),
+  PRIMARY KEY (tenant_id, period, kind)
 )""",
     "CREATE EXTENSION IF NOT EXISTS vector",
     """CREATE TABLE IF NOT EXISTS document_chunks (

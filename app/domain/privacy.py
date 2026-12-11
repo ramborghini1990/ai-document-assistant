@@ -85,6 +85,7 @@ INVENTORY: Mapping[str, Mapping[str, Treatment]] = MappingProxyType({
     "alert_outbox": _table("id:N tenant_id:N deadline_id:N due_date:N threshold_days:N channel:N recipient:R "
                            "status:N claim_token:N claimed_at:N attempts:N last_error:R created_at:N updated_at:N"),
     "kpi_snapshots": _table("tenant_id:N month:N taken_on:N active_count:N overdue_count:N due_soon_count:N"),
+    "model_usage": _table("tenant_id:N period:N kind:N used:N"),
     "erasure_ledger": _table("id:N tenant_id:N subject_kind:N alias:N requested_by:A erased_at:N counts_json:N "
                              "seq:N"),
 })

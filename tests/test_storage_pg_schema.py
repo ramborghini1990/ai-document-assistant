@@ -9,7 +9,7 @@ from app.storage import pg_schema
 TABLES = ("users", "documents", "document_pages", "extraction_results", "extraction_records", "review_events",
           "deadlines", "jobs", "company_profile",
           "conversations", "messages", "alert_recipients", "alert_log", "alert_outbox", "kpi_snapshots",
-          "erasure_ledger", "document_chunks")
+          "erasure_ledger", "model_usage", "document_chunks")
 DDL = "\n".join(pg_schema.STATEMENTS)
 
 

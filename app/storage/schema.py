@@ -30,6 +30,7 @@ What it does:
   the deadline is gone), and `sent` becomes unique per tenant;
 - creates `alert_outbox`, one delivery row per alert and recipient (ADR 0012);
 - creates `kpi_snapshots`, one row of deadline figures per tenant and month (ADR 0014);
+- creates `model_usage`, one counter of model operations per tenant, month and kind (ADR 0021);
 - creates `erasure_ledger`, the append-only receipt of every personal data erasure (aliases and counts, never the
   erased value, ADR 0020), and an index on `review_events(tenant_id, reviewer_id)` for the subject export.
 
@@ -159,6 +160,16 @@ CREATE TABLE IF NOT EXISTS kpi_snapshots (
 )
 """
 
+_USAGE_DDL = """
+CREATE TABLE IF NOT EXISTS model_usage (
+  tenant_id TEXT NOT NULL,
+  period TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  used INTEGER NOT NULL CHECK (used >= 0),
+  PRIMARY KEY (tenant_id, period, kind)
+)
+"""
+
 _LEDGER_DDL = """
 CREATE TABLE IF NOT EXISTS erasure_ledger (
   id TEXT PRIMARY KEY,
@@ -172,7 +183,7 @@ CREATE TABLE IF NOT EXISTS erasure_ledger (
 """
 
 _DDL = ";".join((_PAGES_DDL, _PROFILE_DDL, _CONVERSATIONS_DDL, _RECIPIENTS_DDL, _ALERT_LOG_DDL, _OUTBOX_DDL,
-                 _KPI_DDL, _LEDGER_DDL)) + """;
+                 _KPI_DDL, _LEDGER_DDL, _USAGE_DDL)) + """;
 
 CREATE TABLE IF NOT EXISTS extraction_results (
   tenant_id TEXT NOT NULL,

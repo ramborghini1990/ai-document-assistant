@@ -21,6 +21,7 @@ transport, validation of the request shape and DTO conversion, nothing else. Lon
 - Errors: raise a service error or `ApiError`; the handlers in `errors.py` build the envelope. A new service error
   needs a row in `SERVICE_ERRORS` (a test fails otherwise). Never map a bare `ValueError`. Never put an exception
   message of an unexpected error in a response.
+- Model quota (ADR 0021): `QuotaExceeded` is `429 quota_exceeded` in `SERVICE_ERRORS` (no `Retry-After`: the allowance returns next month). The API never reads or checks a quota itself.
 - Jobs (`routers/jobs.py`): a submit answers `202` + `Location`, uses `ActorCtx` (the reviewer is the job's requester) and
   makes one `app.services.jobs.submit_*` call; `GET /v1/jobs/{id}` is the polling endpoint (another tenant's job is a 404,
   a failed job is still a 200 with `error`). The API never imports `worker` or `celery`: the queue is the `JobQueue` port

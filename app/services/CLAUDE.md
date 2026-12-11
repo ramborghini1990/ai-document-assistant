@@ -49,6 +49,12 @@ functions, and nothing above this layer touches a repository, the vector index o
 - KPI trend (ADR 0014, `dashboard.py`): compare only with a stored snapshot of the previous month; never rebuild or
   estimate the past. A run whose `today` is not the real date records no snapshot.
 - Tests live in `tests/services/` and use fakes plus the `isolated_database` fixture.
+- Model quota (ADR 0021, `quota.py`): per tenant, calendar month and `QuotaKind`, counted in delivered operations (never provider
+  requests, never tokens). Reserve before the model is called, on the calling thread, never in a worker thread: `metered(ctx, kind)`
+  (gives the reservation back when the block raises) or `reserve` / `refund` (a partial refund of a batch). `refund` goes to the period of the
+  reservation, never raises, and never hides the failure behind it. `QuotaExceeded` is not wrapped into another error (`chat.answer_question`
+  lets it through). A new model call in a service needs a unit of an existing kind, or a new `QuotaKind` with its `MODEL_QUOTA_*_MONTHLY`
+  variable (config reader, ADR, test). Not metered: OCR inside the loader (first follow-up in the ADR). Tests: `tests/services/test_service_quota.py`.
 - Personal data (ADR 0020, `privacy.py`): `export_subject`, `erase_subject`, `search_candidates` and `mask_reviewers`. A subject is named
   exactly (a user id, or a recipient channel and address); a string found in free text is only reported (places, never text, scope
   explicit, at least `MIN_SEARCH_CHARS`) and is never erased by match. The pseudonym is `app.domain.privacy.subject_alias` with

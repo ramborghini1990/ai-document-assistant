@@ -61,6 +61,8 @@ INSERTS: Mapping[str, str] = {
                     "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
     "kpi_snapshots": "INSERT INTO kpi_snapshots (tenant_id, month, taken_on, active_count, overdue_count, "
                      "due_soon_count) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
+    "model_usage": "INSERT INTO model_usage (tenant_id, period, kind, used) VALUES (%s, %s, %s, %s) "
+                   "ON CONFLICT DO NOTHING RETURNING 1 AS stored",
     "erasure_ledger": "INSERT INTO erasure_ledger (id, tenant_id, subject_kind, alias, requested_by, erased_at, "
                       "counts_json) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1 AS stored",
 }
@@ -108,6 +110,8 @@ _SELECTS: Mapping[str, Tuple[str, Tuple[str, ...]]] = {
                      ("ids", "scope")),
     "kpi_snapshots": ("SELECT tenant_id, month, taken_on, active_count, overdue_count, due_soon_count "
                       "FROM kpi_snapshots WHERE (tenant_id = ANY(%s::text[])) AND tenant_id = %s", ("ids",)),
+    "model_usage": ("SELECT tenant_id, period, kind, used FROM model_usage "
+                    "WHERE (tenant_id = ANY(%s::text[])) AND tenant_id = %s", ("ids",)),
     "erasure_ledger": ("SELECT id, tenant_id, subject_kind, alias, requested_by, erased_at, counts_json "
                        "FROM erasure_ledger WHERE (id = ANY(%s::text[])) AND tenant_id = %s", ("ids",)),
 }

@@ -20,11 +20,13 @@ from app.storage.pg_privacy import PostgresPrivacyRepository
 from app.storage.pg_profiles import PostgresProfileRepository
 from app.storage.pg_reviews import PostgresReviewRepository
 from app.storage.pg_tenants import PostgresTenantDirectory
+from app.storage.pg_usage import PostgresModelUsageRepository
 from app.storage.pg_users import PostgresUserDirectory
 from app.storage.protocols import (AlertLogRepository, AlertOutboxRepository, ConversationRepository,
                                    DeadlineRepository, DocumentRepository, ExtractionRepository, JobRepository,
-                                   KpiSnapshotRepository, PrivacyRepository, ProfileRepository,
-                                   RecipientRepository, ReviewRepository, TenantDirectory, UserDirectory)
+                                   KpiSnapshotRepository, ModelUsageRepository, PrivacyRepository,
+                                   ProfileRepository, RecipientRepository, ReviewRepository, TenantDirectory,
+                                   UserDirectory)
 from app.storage.sqlite_alerts import SqliteAlertLogRepository, SqliteRecipientRepository
 from app.storage.sqlite_conversations import SqliteConversationRepository
 from app.storage.sqlite_deadlines import SqliteDeadlineRepository
@@ -37,6 +39,7 @@ from app.storage.sqlite_privacy import SqlitePrivacyRepository
 from app.storage.sqlite_profiles import SqliteProfileRepository
 from app.storage.sqlite_reviews import SqliteReviewRepository
 from app.storage.sqlite_tenants import SqliteTenantDirectory
+from app.storage.sqlite_usage import SqliteModelUsageRepository
 from app.storage.sqlite_users import SqliteUserDirectory
 
 
@@ -55,6 +58,7 @@ class Repositories:
     outbox: AlertOutboxRepository
     kpis: KpiSnapshotRepository
     privacy: PrivacyRepository
+    usage: ModelUsageRepository
 
 
 def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
@@ -74,6 +78,7 @@ def build_sqlite_repositories(clock: Clock = system_clock) -> Repositories:
         outbox=SqliteAlertOutboxRepository(clock),
         kpis=SqliteKpiSnapshotRepository(),
         privacy=SqlitePrivacyRepository(clock),
+        usage=SqliteModelUsageRepository(),
     )
 
 
@@ -93,6 +98,7 @@ def build_postgres_repositories(clock: Clock = system_clock, connect: Connect = 
         outbox=PostgresAlertOutboxRepository(clock, connect),
         kpis=PostgresKpiSnapshotRepository(connect),
         privacy=PostgresPrivacyRepository(clock, connect),
+        usage=PostgresModelUsageRepository(connect),
     )
 
 

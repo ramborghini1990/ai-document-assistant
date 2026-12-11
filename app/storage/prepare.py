@@ -70,6 +70,32 @@ def month(value: object) -> str:
     raise ValueError("kpi_snapshot.month must be written YYYY-MM")
 
 
+def usage_period(value: object) -> str:
+    """Exactly `YYYY-MM` and a real month."""
+    if isinstance(value, str) and len(value) == 7:
+        try:
+            if date.fromisoformat(f"{value}-01").isoformat() == f"{value}-01":
+                return value
+        except ValueError:
+            pass
+    raise ValueError("model_usage.period must be written YYYY-MM")
+
+
+def usage_change(period: object, kind: object, units: object) -> Tuple[str, str, int]:
+    """(period, kind, units) of one change of a usage counter."""
+    if isinstance(units, bool) or not isinstance(units, int) or units < 1:
+        raise ValueError("model_usage.units must be an integer of at least 1")
+    return usage_period(period), require_text("model_usage", "kind", kind), units
+
+
+def usage_limit(limit: object) -> Optional[int]:
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError("model_usage.limit must be None or a non-negative integer")
+    return limit
+
+
 def kpi_snapshot(taken_on: object, active: object, overdue: object, due_soon: object) -> Tuple[str, str, int, int, int]:
     """(month, taken_on, active, overdue, due_soon). The month is the one the observation day falls in."""
     day = observation_day(taken_on)

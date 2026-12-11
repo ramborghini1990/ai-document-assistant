@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Sequence, Tuple
 from app.ai.prompts import ContextPageOutOfRange, build_chat_structured_context, build_rag_prompt
 from app.config import (RAG_CHUNK_OVERLAP, RAG_CONTEXT_HEADER_ALLOWANCE, RAG_CONTEXT_NOTE_ALLOWANCE, RAG_TOP_K,
                         get_rag_context_settings)
+from app.domain.quota import QuotaKind
 from app.rag.context_merge import merge_chunks
+from app.services import quota
 from app.services.context import ServiceContext
 from app.services.errors import AnswerFailed, NoDocuments
 from app.services.extraction import load_payload
@@ -48,8 +50,9 @@ def answer_question(ctx: ServiceContext, conversation_id: str, query: str, docum
     """Answer a question about the workspace's documents and save the exchange.
 
     Raises `ValueError` for a blank question, `NotFound` for a conversation the tenant does not have and `NoDocuments`
-    when none of the ids is a live document of the tenant, all before any retrieval or model call; `AnswerFailed` when
-    retrieval or generation fails. The question and the answer are saved together or not at all.
+    when none of the ids is a live document of the tenant, all before any retrieval or model call; `QuotaExceeded` when the
+    tenant has no `answer` unit left this month (ADR 0021), also before any retrieval; `AnswerFailed` when
+    retrieval or generation fails (the unit is given back). The question and the answer are saved together or not at all.
 
     A workspace with more indexed chunks than `RAG_LARGE_DOC_CHUNKS` takes the large-document path (ADR 0015): more
     sources, adjacent chunks read as one, and a prompt bounded by `RAG_CONTEXT_MAX_CHARS`, whose note names every source
@@ -66,33 +69,34 @@ def answer_question(ctx: ServiceContext, conversation_id: str, query: str, docum
     if not docs:
         raise NoDocuments("Prima carica almeno un documento nella pagina Area Documentale & Pipeline.")
     ids = [d.document_id for d in docs]
-    try:
-        payload = load_payload(ctx, ids)
-        names = [d.filename for d in docs]
-        settings = get_rag_context_settings()
-        indexed = sum(ctx.index.count_chunks(i, tenant_id=ctx.tenant_id) for i in ids)
-        if indexed > settings.large_doc_chunks:
-            structured = build_chat_structured_context(payload, names, max_chars=settings.structured_max_chars)
-            chunks = ctx.index.retrieve(query, ids, settings.large_top_k, tenant_id=ctx.tenant_id)
-            passage_cap = (settings.max_chars - settings.structured_max_chars - RAG_CONTEXT_NOTE_ALLOWANCE
-                           - RAG_CONTEXT_HEADER_ALLOWANCE)
-            passages = merge_chunks(chunks, max_chars=passage_cap, overlap=RAG_CHUNK_OVERLAP)
-            prompt = build_rag_prompt(
-                query, [p.as_chunk() for p in passages], structured_context=structured.text,
-                domain_guidelines=structured.guidelines, max_context_chars=settings.max_chars,
-                context_page=context_page)
-        else:
-            if context_page != 1:
-                raise ContextPageOutOfRange(f"context_page must be 1 for a workspace of this size (got {context_page}).")
-            structured = build_chat_structured_context(payload, names)
-            chunks = ctx.index.retrieve(query, ids, RAG_TOP_K, tenant_id=ctx.tenant_id)
-            prompt = build_rag_prompt(query, chunks, structured_context=structured.text,
-                                      domain_guidelines=structured.guidelines)
-        answer = ctx.answers.answer(prompt)
-    except ContextPageOutOfRange:
-        raise
-    except Exception as exc:  # noqa: BLE001 - retrieval, prompt and model failures all mean "no answer"
-        raise AnswerFailed(str(exc)) from exc
+    with quota.metered(ctx, QuotaKind.ANSWER):      # the unit covers the embedding of the question; given back on any failure
+        try:
+            payload = load_payload(ctx, ids)
+            names = [d.filename for d in docs]
+            settings = get_rag_context_settings()
+            indexed = sum(ctx.index.count_chunks(i, tenant_id=ctx.tenant_id) for i in ids)
+            if indexed > settings.large_doc_chunks:
+                structured = build_chat_structured_context(payload, names, max_chars=settings.structured_max_chars)
+                chunks = ctx.index.retrieve(query, ids, settings.large_top_k, tenant_id=ctx.tenant_id)
+                passage_cap = (settings.max_chars - settings.structured_max_chars - RAG_CONTEXT_NOTE_ALLOWANCE
+                               - RAG_CONTEXT_HEADER_ALLOWANCE)
+                passages = merge_chunks(chunks, max_chars=passage_cap, overlap=RAG_CHUNK_OVERLAP)
+                prompt = build_rag_prompt(
+                    query, [p.as_chunk() for p in passages], structured_context=structured.text,
+                    domain_guidelines=structured.guidelines, max_context_chars=settings.max_chars,
+                    context_page=context_page)
+            else:
+                if context_page != 1:
+                    raise ContextPageOutOfRange(f"context_page must be 1 for a workspace of this size (got {context_page}).")
+                structured = build_chat_structured_context(payload, names)
+                chunks = ctx.index.retrieve(query, ids, RAG_TOP_K, tenant_id=ctx.tenant_id)
+                prompt = build_rag_prompt(query, chunks, structured_context=structured.text,
+                                          domain_guidelines=structured.guidelines)
+            answer = ctx.answers.answer(prompt)
+        except ContextPageOutOfRange:
+            raise
+        except Exception as exc:  # noqa: BLE001 - retrieval, prompt and model failures all mean "no answer"
+            raise AnswerFailed(str(exc)) from exc
     ctx.repos.conversations.add_messages(conversation_id, [("user", query), ("assistant", answer)],
                                          tenant_id=ctx.tenant_id)
     return answer

@@ -309,6 +309,9 @@ BOUND_CALLS = {
     "outbox.finish": lambda r: r.outbox.finish("token", DeliveryState.SENT, tenant_id="t"),
     "kpis.record": lambda r: r.kpis.record("2026-11-30", active=1, overdue=0, due_soon=0, tenant_id="t"),
     "kpis.get": lambda r: r.kpis.get("2026-11", tenant_id="t"),
+    "usage.reserve": lambda r: r.usage.reserve("2026-12", "extraction", 1, limit=5, tenant_id="t"),
+    "usage.release": lambda r: r.usage.release("2026-12", "extraction", 1, tenant_id="t"),
+    "usage.used": lambda r: r.usage.used("2026-12", "extraction", tenant_id="t"),
     "privacy.user_footprint": lambda r: r.privacy.user_footprint("u", tenant_id="t"),
     "privacy.recipient_footprint": lambda r: r.privacy.recipient_footprint("email", "a@b.it", tenant_id="t"),
     "privacy.erase_user": lambda r: r.privacy.erase_user("u", alias_for=lambda i: "erased:x", requested_by="admin",
@@ -341,7 +344,8 @@ PAIRS = {"DocumentRepository": "documents", "ExtractionRepository": "extractions
          "DeadlineRepository": "deadlines", "JobRepository": "jobs", "UserDirectory": "users",
          "ProfileRepository": "profiles", "ConversationRepository": "conversations",
          "RecipientRepository": "recipients", "AlertLogRepository": "alert_log",
-         "AlertOutboxRepository": "outbox", "KpiSnapshotRepository": "kpis", "PrivacyRepository": "privacy"}
+         "AlertOutboxRepository": "outbox", "KpiSnapshotRepository": "kpis", "PrivacyRepository": "privacy",
+         "ModelUsageRepository": "usage"}
 
 
 def _methods(cls):

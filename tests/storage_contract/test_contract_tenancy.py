@@ -18,7 +18,8 @@ REPOSITORIES = {"documents": protocols.DocumentRepository, "extractions": protoc
                 "profiles": protocols.ProfileRepository, "conversations": protocols.ConversationRepository,
                 "recipients": protocols.RecipientRepository, "alert_log": protocols.AlertLogRepository,
                 "outbox": protocols.AlertOutboxRepository,
-                "kpis": protocols.KpiSnapshotRepository, "privacy": protocols.PrivacyRepository}
+                "kpis": protocols.KpiSnapshotRepository, "privacy": protocols.PrivacyRepository,
+                "usage": protocols.ModelUsageRepository}
 SENT = ("2027-01-31", 30, "email", "a@b.it")          # the logged key of the seeded deadline
 
 
@@ -112,6 +113,10 @@ CALLS = {
     # observing "the figures" as another tenant writes that tenant's own month and leaves this one unchanged
     "kpis.record": (lambda r, s, t: r.kpis.record("2026-11-30", active=9, overdue=9, due_soon=0, tenant_id=t), None),
     "kpis.get": (lambda r, s, t: r.kpis.get("2026-11", tenant_id=t), None),
+    # model usage (ADR 0021): another tenant counts on its own counter, and never reads or lowers this one
+    "usage.reserve": (lambda r, s, t: r.usage.reserve("2026-11", "extraction", 1, limit=10, tenant_id=t), True),
+    "usage.release": (lambda r, s, t: r.usage.release("2026-11", "extraction", 3, tenant_id=t), None),
+    "usage.used": (lambda r, s, t: r.usage.used("2026-11", "extraction", tenant_id=t), 0),
     # personal data (ADR 0020): another tenant's subject is unknown, never exported and never erased
     "privacy.user_footprint": (lambda r, s, t: r.privacy.user_footprint(s.user, tenant_id=t),
                                lambda got: got.is_empty()),
@@ -141,6 +146,7 @@ def _seed(backend, tenant):
     recipient = r.recipients.add("email", "a@b.it", tenant_id=tenant).recipient_id
     r.alert_log.record(f"dl-{doc}", *SENT, "sent", tenant_id=tenant)
     r.kpis.record("2026-11-15", active=1, overdue=0, due_soon=1, tenant_id=tenant)
+    r.usage.reserve("2026-11", "extraction", 3, limit=None, tenant_id=tenant)
     seeded = SimpleNamespace(user=user, doc=doc, deadline_id=f"dl-{doc}", job=job, conversation=conversation,
                              recipient=recipient)
     seeded.claim = r.outbox.claim([_claimed_key(seeded)], stale_after_seconds=900, tenant_id=tenant).token
@@ -154,7 +160,8 @@ def _snapshot(backend, s, tenant):
             r.deadlines.list_active(tenant_id=tenant), r.jobs.get(s.job, tenant_id=tenant), r.profiles.get(tenant_id=tenant),
             r.conversations.list_messages(s.conversation, tenant_id=tenant), r.recipients.list_active(tenant_id=tenant),
             r.alert_log.was_sent(s.deadline_id, *SENT, tenant_id=tenant),
-            r.outbox.unavailable([_claimed_key(s)], tenant_id=tenant), r.kpis.get("2026-11", tenant_id=tenant))
+            r.outbox.unavailable([_claimed_key(s)], tenant_id=tenant), r.kpis.get("2026-11", tenant_id=tenant),
+            r.usage.used("2026-11", "extraction", tenant_id=tenant))
 
 
 @pytest.mark.offline

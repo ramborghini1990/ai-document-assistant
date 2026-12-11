@@ -26,7 +26,7 @@ from app.services.context import ServiceContext
 from app.services.errors import (AccessDenied, AmbiguousDocumentNames, AnswerFailed, AuthenticationFailed,
                                  AuthUnavailable, DeadlineIdConflict, DispatchBlocked, DocumentIdConflict,
                                  ErasureNotConfigured, ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments, NotFound,
-                                 ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
+                                 QuotaExceeded, ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
 from app.services.ports import JobQueue, UploadStaging
 from app.services.results import ExtractionOutcome, IngestResult, JobView, Route
 from app.storage.protocols import StoredJob
@@ -49,6 +49,7 @@ ERROR_CODES: Tuple[Tuple[Type[BaseException], str], ...] = (
     (DispatchBlocked, "dispatch_blocked"),
     (ErasureNotConfigured, "erasure_not_configured"),
     (AnswerFailed, "answer_failed"),
+    (QuotaExceeded, "quota_exceeded"),
     (JobsUnavailable, "queue_unavailable"),
     (AuthenticationFailed, "not_authenticated"),
     (AccessDenied, "access_denied"),

@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.services.errors import (AccessDenied, AmbiguousDocumentNames, AnswerFailed, AuthenticationFailed,
                                  AuthUnavailable, DeadlineIdConflict, DispatchBlocked, DocumentIdConflict,
                                  ErasureBlocked, ErasureNotConfigured, ExtractionFailed, InvalidRecipient, JobsUnavailable, NoDocuments, NotFound,
-                                 ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
+                                 QuotaExceeded, ReviewRejected, StaleGrid, UnknownRoute, UnreadableDocument)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,7 @@ SERVICE_ERRORS: Sequence[Tuple[Type[Exception], int, str]] = (
     (ErasureBlocked, 409, "erasure_blocked"),
     (ErasureNotConfigured, 503, "erasure_not_configured"),
     (AnswerFailed, 502, "answer_failed"),
+    (QuotaExceeded, 429, "quota_exceeded"),
     (JobsUnavailable, 503, "queue_unavailable"),
 )
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Tuple
 
+from app.domain.quota import QuotaKind
+
 # re-exported: presentation layers (UI, API) import errors from services only
 from app.storage.errors import DeadlineIdConflict as DeadlineIdConflict
 from app.storage.errors import DocumentIdConflict as DocumentIdConflict
@@ -79,3 +81,16 @@ class JobsUnavailable(ServiceError):
 class ErasureNotConfigured(ServiceError):
     """`ERASURE_KEY` is missing or unusable, so no alias can be made. Nothing was read for erasure and nothing was changed
     (ADR 0020). The message never names the value."""
+
+
+class QuotaExceeded(ServiceError):
+    """The tenant has used its monthly allowance of this kind of model operation (ADR 0021). Raised before the model is
+    called, so nothing was spent and nothing was changed."""
+
+    def __init__(self, kind: QuotaKind, period: str, *, limit: int, used: int) -> None:
+        super().__init__(f"Limite mensile raggiunto per le operazioni del modello ({kind.value}): {used} su {limit} "
+                         f"utilizzate nel mese {period}. Riprova il mese prossimo o chiedi un limite più alto.")
+        self.kind = kind
+        self.period = period
+        self.limit = limit
+        self.used = used

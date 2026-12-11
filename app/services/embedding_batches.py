@@ -11,6 +11,8 @@ typed errors and never sleeps.
   declared lost. Waits are slept in short slices and reported on each one, so the job heartbeat keeps moving.
 - Any other failure propagates at once, unchanged: it is not retried.
 - What comes back is checked, never repaired: one vector per text, one dimension for all of them.
+- Quota (ADR 0021): every request is one `embedding` unit, taken before the call and given back when it fails, so retries and
+  split batches count only the requests that were answered. The whole plan is checked once before the first request.
 
 Everything is held in memory until the last batch is done, so the caller persists all of it or nothing.
 """
@@ -21,8 +23,10 @@ from collections import deque
 from typing import Callable, Deque, List, Optional, Sequence
 
 from app.config import get_embed_batch_settings
+from app.domain.quota import QuotaKind
 from app.rag.batching import BatchRange, plan_batches, split_batch
 from app.rag.errors import EmbeddingPayloadTooLarge, EmbeddingRateLimited
+from app.services import quota
 from app.services.context import ServiceContext
 
 logger = logging.getLogger(__name__)
@@ -53,6 +57,7 @@ def embed_texts(ctx: ServiceContext, texts: Sequence[str], on_progress: Optional
     report: ProgressFn = on_progress or (lambda done, count, waiting: None)
     budget = _WaitBudget(float(min(settings.rate_limit_max_wait_seconds, max(1, ctx.job_stale_seconds // 2))))
     pending: Deque[BatchRange] = deque(plan_batches(texts, settings.max_items, settings.max_chars))
+    quota.require_available(ctx, QuotaKind.EMBEDDING, len(pending))      # refuse before any request, not halfway
     vectors: List[List[float]] = []
     dimension = 0
 
@@ -87,7 +92,8 @@ def _embed_with_backoff(ctx: ServiceContext, batch: List[str], attempts: int, bu
     attempt = 0
     while True:
         try:
-            return ctx.embedder.embed(batch)
+            with quota.metered(ctx, QuotaKind.EMBEDDING):     # one unit per answered request; a refused one is given back
+                return ctx.embedder.embed(batch)
         except EmbeddingRateLimited as busy:
             attempt += 1
             wait = busy.retry_after_seconds

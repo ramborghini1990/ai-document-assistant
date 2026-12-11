@@ -236,6 +236,28 @@ class KpiSnapshotRepository(Protocol):
         ...
 
 
+# ----------------------------------------------------------------------------- model usage (ADR 0021)
+class ModelUsageRepository(Protocol):
+    """A counter per tenant, calendar month (`period`, `YYYY-MM`) and kind of model operation. The caller says which
+    limit applies; the repository only makes "add if it still fits" one atomic step, so concurrent processes can never
+    take more than the limit between them. Kinds are opaque strings here."""
+
+    def reserve(self, period: str, kind: str, units: int, *, limit: Optional[int],
+                tenant_id: Optional[str] = None) -> bool:
+        """Add `units` (at least 1) to the counter when the total stays within `limit` (`None` = no limit), in one
+        statement. `False`, with nothing changed, when it would not fit. `ValueError` for a bad period, kind, number of
+        units or limit; nothing is written then."""
+        ...
+
+    def release(self, period: str, kind: str, units: int, *, tenant_id: Optional[str] = None) -> None:
+        """Give `units` (at least 1) back, never below zero. A counter that does not exist stays absent."""
+        ...
+
+    def used(self, period: str, kind: str, *, tenant_id: Optional[str] = None) -> int:
+        """The counter, `0` when nothing was taken."""
+        ...
+
+
 # ----------------------------------------------------------------------------- documents
 @dataclass(frozen=True)
 class StoredDocument:

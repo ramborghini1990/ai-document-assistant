@@ -80,6 +80,7 @@ TABLES: Tuple[TableSpec, ...] = (
     _spec("kpi_snapshots", "tenant_id month",
           "tenant_id month taken_on active_count:int8 overdue_count:int8 due_soon_count:int8"),
     _spec("erasure_ledger", "id", "id tenant_id subject_kind alias requested_by erased_at counts_json"),
+    _spec("model_usage", "tenant_id period kind", "tenant_id period kind used:int8"),
 )
 SPECS: Mapping[str, TableSpec] = {t.name: t for t in TABLES}
 #: `page_text` columns, where NUL is allowed: table -> (portable name, name of the UTF-8 `BYTEA` column in PostgreSQL).
@@ -211,6 +212,7 @@ _CONTENT: Mapping[str, Mapping[str, Tuple[bool, Callable[[Any], object]]]] = {
     "erasure_ledger": {"counts_json": (True, _object)},
     "alert_outbox": {"status": (False, _delivery_state)},
     "kpi_snapshots": {"month": (False, prepare.month), "taken_on": (False, prepare.observation_day)},
+    "model_usage": {"period": (False, prepare.usage_period)},
 }
 
 
@@ -360,7 +362,7 @@ def _wanted(plan: SourcePlan, table: str) -> Lookup:
     if table in _UNIQUE:
         other = "tenant_id" if table == "alert_recipients" else "deadline_id"
         return Lookup(ids=_unique([r["id"] for r in rows]), scope=_unique([r[other] for r in rows]))
-    column = "tenant_id" if table in ("company_profile", "kpi_snapshots") else "id"    # rows keyed by their tenant
+    column = "tenant_id" if table in ("company_profile", "kpi_snapshots", "model_usage") else "id"    # rows keyed by their tenant
     return Lookup(ids=_unique([r[column] for r in rows]))
 
 

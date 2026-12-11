@@ -118,7 +118,7 @@ def test_legacy_writers_still_work_after_migration_and_are_stamped_by_the_next_e
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox", "kpi_snapshots", "erasure_ledger"])
+@pytest.mark.parametrize("table", ["alert_recipients", "alert_log", "alert_outbox", "kpi_snapshots", "erasure_ledger", "model_usage"])
 def test_ensure_creates_the_tenant_scoped_alert_tables(legacy_db, table):
     assert _columns(legacy_db, table) == {}
     ensure_storage_tables()
