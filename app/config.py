@@ -2,6 +2,7 @@
 Centralized Configuration Module.
 Loads environment variables and exposes unified settings with production defaults.
 """
+import hmac
 import json
 import os
 import re
@@ -63,6 +64,79 @@ def get_backup_database_url() -> Optional[str]:
     if not value.startswith(POSTGRES_SCHEMES):
         raise ValueError("BACKUP_DATABASE_URL must start with postgresql:// or postgres:// (it names the administrator).")
     return value
+
+
+# --- Encrypted, scheduled, retention-managed backups (ADR 0022). Read on every call; no value is ever put in a message. ---
+MIN_BACKUP_KEY_BYTES = 32       # `app.storage.backup_crypto` imports it: one minimum for the setting and for the container
+MAX_RETENTION_DAYS = 36500
+MAX_RETENTION_COUNT = 10000
+_REMOTE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]+")        # two characters or more: `D:` is a drive, not a remote
+
+
+def get_backup_encryption_key() -> Optional[bytes]:
+    """`BACKUP_ENCRYPTION_KEY` (the key itself) or `BACKUP_ENCRYPTION_KEY_FILE` (a path to a file that holds it): the secret of
+    the encrypted archives. Unset is `None` (a backup is then written in clear text, with a warning). Both set, a blank or
+    unreadable file, a value shorter than `MIN_BACKUP_KEY_BYTES` of UTF-8 (surrounding whitespace is dropped, from the file and from the variable), or a key equal to `ERASURE_KEY` is a configuration
+    error. Keep it outside `.env`, the database, the archives and git, and store a copy offline: without it no backup can be
+    read."""
+    value = os.getenv("BACKUP_ENCRYPTION_KEY")
+    path = os.getenv("BACKUP_ENCRYPTION_KEY_FILE")
+    if value is None and path is None:
+        return None
+    if value is not None and path is not None:
+        raise ValueError("Set BACKUP_ENCRYPTION_KEY or BACKUP_ENCRYPTION_KEY_FILE, not both.")
+    if value is not None:
+        name, text = "BACKUP_ENCRYPTION_KEY", value.strip()           # as for the file: the same secret gives the same key
+    else:
+        name = "BACKUP_ENCRYPTION_KEY_FILE"
+        if path is None or not path.strip():
+            raise ValueError("BACKUP_ENCRYPTION_KEY_FILE is blank: name the file that holds the key.")
+        try:
+            text = Path(path.strip()).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            raise ValueError("BACKUP_ENCRYPTION_KEY_FILE does not name a readable UTF-8 file.") from None
+    key = text.encode("utf-8")
+    if not text.strip() or len(key) < MIN_BACKUP_KEY_BYTES:
+        raise ValueError(f"{name} must hold at least {MIN_BACKUP_KEY_BYTES} bytes (a long random string).")
+    erasure = os.getenv("ERASURE_KEY")
+    if erasure is not None and hmac.compare_digest(erasure.encode("utf-8"), key):
+        raise ValueError("The backup encryption key must differ from ERASURE_KEY: one secret must not open the other.")
+    return key
+
+
+def _positive_int(name: str, maximum: int) -> Optional[int]:
+    value = os.getenv(name)
+    if value is None:
+        return None
+    text = value.strip()
+    if not re.fullmatch(r"[0-9]+", text) or not 1 <= int(text) <= maximum:
+        raise ValueError(f"{name} must be a whole number from 1 to {maximum} (unset it to keep no limit).")
+    return int(text)
+
+
+def get_backup_retention() -> Tuple[Optional[int], Optional[int]]:
+    """`(BACKUP_RETENTION_DAYS, BACKUP_RETENTION_COUNT)`: keep the archives younger than N days, and the newest N valid ones.
+    Unset is `None` (no rule: nothing is pruned). A blank, zero, negative or non-numeric value is an error, never "unlimited"."""
+    return _positive_int("BACKUP_RETENTION_DAYS", MAX_RETENTION_DAYS), _positive_int("BACKUP_RETENTION_COUNT", MAX_RETENTION_COUNT)
+
+
+def get_backup_offsite_remote() -> Optional[str]:
+    """`BACKUP_OFFSITE_REMOTE` as `<remote>:<path>`: a remote that rclone already knows (its credentials live in rclone's own
+    configuration, never here). Unset is `None` (no off-host copy). A blank value, a drive letter, a connection string
+    (`:s3,key=...:`, `remote,option=...:`), a URL, an `@`, a control character or `..` in the path is refused, so that a
+    credential cannot ride in this setting."""
+    value = os.getenv("BACKUP_OFFSITE_REMOTE")
+    if value is None:
+        return None
+    text = value.strip()
+    remote, separator, path = text.partition(":")
+    parts = re.split(r"[/\\]", path)
+    unsafe = (not separator or not _REMOTE_NAME.fullmatch(remote) or len(path) > 1024 or "@" in path or "://" in path
+              or path.startswith("//") or ".." in parts or any(ord(c) < 32 or ord(c) == 127 for c in path))
+    if unsafe:
+        raise ValueError("BACKUP_OFFSITE_REMOTE must be <remote>:<path>, the name of a remote already configured in rclone "
+                         "(no credentials, no URL, no connection string).")
+    return text
 
 
 # --- Personal data erasure (ADR 0020). Read on every call. ---

@@ -15,4 +15,5 @@
 **/.env*
 **/*.db*
 **/secrets.toml
+**/*.key
 **/CLAUDE.md

@@ -560,9 +560,10 @@ it does not authenticate (the API and the UI do) and it does not limit requests 
 #### Backup and restore
 `docs/adr/0019-pilot-security-backup-rate-limiting.md`. One command line for both stores,
 `python -m app.storage.backup_cli`. An archive (`.tar.gz`) holds a manifest with a checksum of every file and nothing else: no
-`.env`, no Keycloak files, no tenant list. **It does hold personal data in clear text**: it is written for its owner only
-(`0600` in a `0700` folder) and encryption is left to the disk or volume it is kept on. Keep copies off the host. A restore is of
-the whole installation (every tenant); there is no per-tenant restore.
+`.env`, no Keycloak files, no tenant list. **It holds personal data**: it is written for its owner only (`0600` in a `0700`
+folder), and with `BACKUP_ENCRYPTION_KEY` set it is also encrypted and authenticated (see "Encrypted, scheduled backups" below,
+ADR 0022; without a key it is written in clear text, with a warning). Keep copies off the host. A restore is of the whole
+installation (every tenant); there is no per-tenant restore.
 
 **PostgreSQL (the Docker stack).** The tools run as the *administrator* (`POSTGRES_USER`), never as the application role, because
 row-level security hides rows from that role and its dump would be partial yet look complete (`backup` refuses such a role).
@@ -617,6 +618,55 @@ python -m app.storage.backup_cli sqlite restore backups/sqlite-<stamp>.tar.gz --
 The tool never guesses what to copy: with `DATABASE_URL` set it refuses the SQLite commands unless the file is named
 (`--source`), and with `CHROMA_SERVER_URL` set it refuses unless `--no-chroma` (back up that server's own volume). Exit codes:
 `0` done, `1` refused or failed (nothing was changed), `2` it could not start (configuration, missing source).
+
+#### Encrypted, scheduled backups (retention and an off-host copy)
+`docs/adr/0022-encrypted-scheduled-retention-backups.md`; the step-by-step setup, with the key and the scheduler, is
+`docs/pilot-setup.md` §6e. In short:
+
+- **Encryption.** With `BACKUP_ENCRYPTION_KEY` (or `BACKUP_ENCRYPTION_KEY_FILE`) set, `backup` writes `<kind>-<stamp>.tar.gz.enc`: the
+  same archive sealed in authenticated AES-256-GCM chunks with a key of its own per archive. `verify` and `restore` need the same key
+  and authenticate **the whole file before anything is read or restored**: a flipped byte, a cut or extended file, a reordered chunk
+  or a wrong key is refused (exit 1, nothing changed). An encrypted archive without a key exits 2. While a key is set a plain archive
+  is refused too, unless you pass `--allow-unencrypted` (it has checksums but cannot be authenticated).
+- **The key is a secret of the operator, not of the stack.** At least 32 bytes of a random string
+  (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), different from `ERASURE_KEY`. Keep it in the shell or root-only
+  file of the scheduler (`BACKUP_ENCRYPTION_KEY_FILE` names a file), **never in `.env`** (compose hands `.env` to the application
+  containers; the tool refuses to start if it, or an `RCLONE_*` / AWS credential, is there), never in the database, an archive or git,
+  **and keep a copy offline** (a password manager or a safe, apart from the host): **without the key every backup is unreadable**.
+- **Commands.**
+
+```bash
+python -m app.storage.backup_cli postgres run --output-dir /var/backups/document-platform --docker-service postgres   # or: sqlite run
+python -m app.storage.backup_cli prune --output-dir /var/backups/document-platform [--dry-run]
+python -m app.storage.backup_cli postgres verify /var/backups/document-platform/postgres-<stamp>.tar.gz.enc
+```
+
+  `run` is what a scheduler calls: **backup, verify the new archive, copy it off the host, prune old archives, then write
+  `<output-dir>/.last-success-<kind>`** (a UTC time; written only when every step passed, so a monitor can alarm on an old one). If
+  the backup or its verification fails nothing else is done and the new file is kept for inspection; the copy and the pruning are
+  independent, so a remote that is down cannot stop old archives from being pruned. `run` needs a key unless `--allow-unencrypted`.
+  A lock file (`.backup-run.lock`) refuses two runs at once; a run that died leaves it and the next one tells you to remove it.
+- **Retention.** `BACKUP_RETENTION_COUNT` keeps the newest N valid archives, `BACKUP_RETENTION_DAYS` keeps every archive younger than
+  N days; an archive is kept if either says so, and **the newest valid archive is always kept**. Only archives that were decrypted
+  and checked in full are ever deleted: a damaged, tampered or wrongly keyed file is reported and left alone, and if a kind has
+  archives but none verifies nothing is deleted and `prune` exits 1. Order and age come from the stamp in the file name, per kind.
+  Without either setting nothing is pruned (`prune` then exits 2). A blank, zero or non-numeric value stops the command. This is also
+  how long an erased person's data can survive in backups (ADR 0020).
+- **Off-host copy.** `BACKUP_OFFSITE_REMOTE=<remote>:<path>` names a remote that `rclone` (an optional external program) already
+  knows; its credentials live in rclone's config or `RCLONE_*` variables of the scheduler's shell. Only encrypted archives are sent,
+  with `rclone copyto --immutable`, and the size on the remote is checked with `lsjson`. The tool **never deletes on the remote**
+  (no `delete`, `sync`, `purge` or `move`): expire old copies with the bucket's lifecycle rule, and give the credential write access only.
+- **Scheduling is the host's** (cron, a systemd timer, Windows Task Scheduler; recipes in `docs/pilot-setup.md` §6e). There is no
+  compose scheduler service, because the application image has no PostgreSQL client and a container that could run the backup
+  would need the Docker socket or the administrator's password.
+- **A SQLite install with Chroma** is only consistent with the application stopped: `run` refuses (exit 1) if the vector store changes
+  while it is copied, so schedule it for a quiet hour with the app stopped, or use `--no-chroma`.
+
+| Variable | Where | Meaning |
+| :--- | :--- | :--- |
+| `BACKUP_ENCRYPTION_KEY` / `BACKUP_ENCRYPTION_KEY_FILE` | the scheduler's shell or a root-only file, **never `.env`** | The key (at least 32 bytes) or the path of a file holding it; not both. Unset: archives are written in clear text |
+| `BACKUP_RETENTION_COUNT`, `BACKUP_RETENTION_DAYS` | the scheduler's shell | Whole numbers from 1 (count up to 10000, days up to 36500). Unset: nothing is pruned |
+| `BACKUP_OFFSITE_REMOTE` | the scheduler's shell | `<remote>:<path>` of an rclone remote (at least two characters before the colon; no credentials, URL or connection string). Unset: no off-host copy |
 
 ### 5. Run System Healthcheck
 Verify registry schemas, SQLite tables, and the complete test suite:

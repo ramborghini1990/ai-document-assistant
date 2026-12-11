@@ -9,7 +9,7 @@ Loaded when Claude reads or edits files in this folder.
 - Two backends, one behaviour: validate in `prepare.py`, map rows in `rows.py` (never a private copy), and add every
   behaviour to `tests/storage_contract/`. A new Protocol method needs a row in `CALLS` there.
 - Imports: stdlib, `app.config`, `app.domain` and `app.storage` only (a test enforces it), plus `psycopg` in `pg_*.py`
-  only, imported inside a function in `pg_connection.py`. Never `streamlit`, `fastapi`, a model SDK, `app.extraction`, `app.alerts` or `app.ui`. No schema, module or field name in a string
+  only, imported inside a function in `pg_connection.py`, and `cryptography` in `backup_crypto.py` only (ADR 0022). Never `streamlit`, `fastapi`, a model SDK, `app.extraction`, `app.alerts` or `app.ui`. No schema, module or field name in a string
   literal: they are opaque values here, and validating them against the registry is the service's job.
 - Every public method takes keyword-only `tenant_id: Optional[str] = None` (ADR-012). `None` resolves to the
   configured default tenant; a blank value raises. A row of another tenant is "not found" and is never
@@ -78,6 +78,19 @@ Loaded when Claude reads or edits files in this folder.
   no owner that bypasses them). `pg_restore` messages can quote rows: DEBUG only. `backup_cli.py` is the second module here that may import
   `app.logging_config`. There is no per-tenant backup or restore and no API endpoint for either (a permission would be new: ask first).
   Tests: `tests/test_backup_*.py` (offline) and `tests/storage_contract/test_live_backup_restore.py` (`TEST_DATABASE_URL`).
+- Encrypted, scheduled, pruned backups (ADR 0022: `backup_crypto.py`, `backup_retention.py`, `backup_run.py`, `backup_offsite.py`). The archive
+  of ADR 0019 is unchanged; with a key it is streamed into an authenticated AES-256-GCM container (`backup_crypto.py`: chunks, a key per archive by
+  HKDF, a last-chunk flag, the header as associated data). Encrypted is decided by the magic bytes, never the name. Reading authenticates the whole
+  file into a scratch file before anything is parsed; with a key configured a plain archive is refused unless `allow_unencrypted`. The key is an
+  argument (`app.config.get_backup_encryption_key`: `BACKUP_ENCRYPTION_KEY` or `_FILE`, at least 32 bytes, not `ERASURE_KEY`); it is never in
+  `.env`, an archive, the database, a log line or a message (the CLI refuses to start if `.env` holds it or an `RCLONE_*` / AWS credential).
+  `backup_retention.py` deletes only archives it verified in full, keeps the newest valid one and never counts or deletes an unverified one;
+  age and order come from the stamp in the name and an injected clock. `backup_offsite.py` runs only `rclone copyto --immutable`, `lsjson` and
+  `version`, only on encrypted archives, with the application's settings withheld from rclone's environment: never a delete, sync, purge or move
+  on the remote. `backup_run.py` is the scheduler entry point (backup, verify, off-host copy, retention, `.last-success-<kind>` marker, a lock
+  file). No compose scheduler and no Docker socket (decided 2026-12-11). Tests: `tests/test_backup_crypto.py`, `test_backup_encrypted_roundtrip.py`,
+  `test_backup_cli_encryption.py`, `test_backup_retention.py`, `test_backup_run.py`, `test_backup_offsite.py`, `test_backup_config.py`,
+  `tests/test_deploy_backup.py`; live: the last three tests of `test_live_backup_restore.py`.
 - `model_usage` (ADR 0021: `sqlite_usage.py`, `pg_usage.py`, `ModelUsageRepository`): one counter per tenant, `YYYY-MM` period and kind (an
   opaque string here). `reserve` is one conditional upsert (`... WHERE used + n <= limit`) and returns `False` with nothing changed when it does
   not fit; never read, then write. `release` floors at zero and creates nothing. The limit is the caller's argument: this layer never reads

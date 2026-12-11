@@ -1,7 +1,7 @@
 # ADR 0019: TLS reverse proxy, backup and restore, and API rate limiting for the pilot
 
 - Date: 2026-12-10
-- Status: accepted (2026-12-10; implemented, not yet committed)
+- Status: accepted (2026-12-10; implemented, not yet committed). Encryption of archives, schedule, retention and off-host copy: superseded in part by ADR 0022.
 
 ## Context
 `docs/pilot-setup.md` §8 ranked what a pilot with real users still lacked: no TLS (1), no backups with a rehearsed restore (3) and no

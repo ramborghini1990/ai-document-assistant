@@ -40,6 +40,7 @@ This document defines the non-negotiable architectural invariants, development w
 - Never touch `assistant.db` during automated testing; tests must strictly use the `isolated_database` fixture in `tests/conftest.py`.
 - PostgreSQL is reached only through `app/storage/pg_connection.py`. Tests remove `DATABASE_URL`; a real server is used only through `TEST_DATABASE_URL`.
 - `review_events` and `erasure_ledger` are append-only. Personal data is erased by pseudonymizing mutable rows and masking the audit trail when it is read (ADR 0020), never by writing to either table.
+- Backups (ADR 0019, 0022) copy both tables verbatim and never write to them; archives are encrypted when `BACKUP_ENCRYPTION_KEY` is set and are authenticated before anything is read or restored. The backup key, `BACKUP_DATABASE_URL` and off-host credentials are never stored in `.env`, an archive, the database or an application container. Retention deletes only archives it verified.
 - PostgreSQL tables have forced row-level security (ADR 0010): every transaction binds its tenant (`tenant_session`), every new table gets the policy, and the application role is never a superuser or `BYPASSRLS`.
 
 ### 🔴 Principle 5: Alerts & Notification Safeguards
@@ -47,7 +48,7 @@ This document defines the non-negotiable architectural invariants, development w
 - Document removal must evict records and deactivate deadlines (`deactivate_deadlines_for_document`, `deactivate_missing_deadlines`).
 
 ### 🔴 Principle 6: Test-Driven Stability & Zero Regressions
-- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 3400/3400 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
+- The entire offline test suite (`pytest -q -p no:cacheprovider`) must remain 100% green before concluding any task (baseline: 3595/3595 tests passing). The authoritative gate is `python check_health.py` (exit code 0); never lower the count by deleting or skipping tests.
 - Any new architectural feature or bug fix must be accompanied by offline unit/integration tests in `tests/`.
 
 ---

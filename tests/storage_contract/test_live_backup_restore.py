@@ -3,13 +3,15 @@
 `pg_restore` and `psql`: on the host, or inside the server's container when `TEST_PG_DOCKER_CONTAINER` names it. Every
 database and role it makes is its own and is dropped afterwards; the data is seeded for two tenants through the repositories."""
 import os
+import tarfile
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from app.storage import backup, pg_backup, pg_connection, pg_schema
+from app.storage import backup, backup_cli, backup_crypto, pg_backup, pg_connection, pg_schema
 from app.storage.backup import BackupError
 from app.storage.factory import build_postgres_repositories
 from app.storage.pg_backup import Launcher, PgTools, parse_url
@@ -176,3 +178,105 @@ def test_the_application_role_cannot_take_a_backup(server, tmp_path):
     with pytest.raises(BackupError, match="row-level security"):
         pg_backup.backup_postgres(tmp_path / "b.tar.gz", tools)
     assert not (tmp_path / "b.tar.gz").exists()
+
+
+# ----------------------------------------------------------------------------- encrypted archives (ADR 0022)
+KEY = b"0123456789abcdef" * 3
+OTHER_KEY = b"fedcba9876543210" * 3
+DOCKER_ARGS = ["--docker-container", CONTAINER] if CONTAINER else []
+
+
+def _admin(database: str, statement: str, params=()):
+    """One statement as the server's own (administrator) role, whose policies do not apply: the rows as they are."""
+    import psycopg
+
+    with psycopg.connect(with_database(TEST_URL, database), autocommit=True) as admin:
+        cursor = admin.execute(statement, params)
+        return cursor.fetchall() if cursor.description else None
+
+
+def _seed_ledger(database: str) -> None:
+    _admin(database, "INSERT INTO erasure_ledger (id, tenant_id, subject_kind, alias, requested_by, erased_at, counts_json) "
+                     "VALUES ('er-a', 'a', 'user', 'alias-1', 'admin', '2026-12-10T08:00:00+00:00', '{}')")
+
+
+def _append_only_still_holds(database: str) -> None:
+    import psycopg
+
+    assert _admin(database, "SELECT count(*) FROM erasure_ledger") == [(1,)]
+    assert _admin(database, "SELECT count(*) FROM review_events WHERE tenant_id = 'a'")[0][0] >= 1
+    for statement in ("UPDATE review_events SET reviewer_id = 'x'", "DELETE FROM review_events",
+                      "UPDATE erasure_ledger SET alias = 'x'", "DELETE FROM erasure_ledger"):
+        with pytest.raises(psycopg.DatabaseError, match="append-only"):
+            _admin(database, statement)
+
+
+def test_encrypted_round_trip_keeps_every_row_of_both_tenants_rls_and_the_append_only_tables(server, tmp_path):
+    import psycopg
+
+    _seed_ledger(server.name)
+    before, chunks = server.snapshot(), server.chunks()
+    archive = tmp_path / "backups" / "pg.tar.gz.enc"
+    info = pg_backup.backup_postgres(archive, server.tools(), key=KEY)
+    data = archive.read_bytes()
+    assert info.encrypted and backup_crypto.is_encrypted(archive) and not tarfile.is_tarfile(archive)
+    assert b"PGDMP" not in data and b"testo" not in data and KEY not in data            # the dump and its text are not readable
+    assert backup.verify_archive(archive, "postgres", key=KEY).files == 1
+
+    server.drop(server.name)                                                          # wipe: the whole database is gone
+    with pytest.raises(psycopg.OperationalError):
+        _as_application_role(server.app_url(server.name), "SELECT 1")
+    maintenance = server.tools(database=urlsplit(TEST_URL).path.lstrip("/"))
+    pg_backup.restore_postgres(archive, maintenance, target_database=server.name, create_target=True, replace=False, key=KEY)
+
+    assert server.snapshot() == before and server.chunks() == chunks                   # every row of every tenant, and the vectors
+    assert pg_backup.verify_row_security(maintenance, server.name) == []
+    url = server.app_url(server.name)
+    assert _as_application_role(url, "SELECT count(*) FROM documents") == [0]          # row-level security came back, forced
+    assert _as_application_role(url, "SELECT count(*) FROM documents", tenant="a") == [1]
+    _append_only_still_holds(server.name)
+
+
+def test_a_tampered_or_wrongly_keyed_archive_leaves_the_live_database_exactly_as_it_was(server, tmp_path):
+    _seed_ledger(server.name)
+    archive = tmp_path / "pg.tar.gz.enc"
+    pg_backup.backup_postgres(archive, server.tools(), key=KEY)
+    before = server.snapshot()
+    with pytest.raises(BackupError, match="another key"):
+        pg_backup.restore_postgres(archive, server.tools(), target_database=server.name, create_target=False, replace=True,
+                                   key=OTHER_KEY)
+    damaged = bytearray(archive.read_bytes())
+    damaged[len(damaged) // 2] ^= 0x01
+    archive.write_bytes(bytes(damaged))
+    with pytest.raises(BackupError, match="altered"):
+        pg_backup.restore_postgres(archive, server.tools(), target_database=server.name, create_target=False, replace=True,
+                                   key=KEY)
+    with pytest.raises(BackupError, match="altered"):
+        backup.verify_archive(archive, "postgres", key=KEY)
+    assert server.snapshot() == before                                                 # nothing was dropped or rewritten
+    assert pg_backup.verify_row_security(server.tools(), server.name) == []
+    _append_only_still_holds(server.name)
+
+
+def test_the_run_command_backs_up_verifies_prunes_and_the_newest_archive_restores(server, tmp_path, monkeypatch):
+    start = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    moment = {"now": start}
+    monkeypatch.setattr(backup_cli, "system_clock", lambda: moment["now"])
+    monkeypatch.setenv("BACKUP_DATABASE_URL", with_database(TEST_URL, server.name))
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", KEY.decode())
+    monkeypatch.setenv("BACKUP_RETENTION_COUNT", "1")
+    folder = tmp_path / "backups"
+    for day in range(2):
+        moment["now"] = start + timedelta(days=day)
+        assert backup_cli.main(["postgres", "run", "--output-dir", str(folder), *DOCKER_ARGS]) == 0
+    (archive,) = list(folder.glob("postgres-*.tar.gz.enc"))                            # the older one was pruned
+    assert archive.name == "postgres-20261212T120000Z.tar.gz.enc" and (folder / ".last-success-postgres").exists()
+    assert backup_cli.main(["postgres", "verify", str(archive)]) == 0
+    before = server.snapshot()
+    copy = f"bk_copy_{uuid.uuid4().hex[:12]}"
+    server.created.append(copy)
+    assert backup_cli.main(["postgres", "restore", str(archive), "--target-database", copy, "--create-target",
+                            *DOCKER_ARGS]) == 0
+    assert backup_cli.main(["postgres", "verify-rls", "--database", copy, *DOCKER_ARGS]) == 0
+    monkeypatch.setenv("DATABASE_URL", server.app_url(copy))
+    assert server.snapshot() == before

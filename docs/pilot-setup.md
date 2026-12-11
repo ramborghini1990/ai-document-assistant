@@ -201,10 +201,14 @@ Procedures and every variable: `README.md`, "TLS reverse proxy", "Backup and res
 # MODEL_QUOTA_ANSWER_MONTHLY=3000            # chat answers
 # MODEL_QUOTA_TENANT_OVERRIDES={"acme": {"answer": 10000, "extraction": null}}   # per tenant id; null lifts the limit
 
-# --- Backups: do NOT set BACKUP_DATABASE_URL in this file. Compose hands every setting of .env to the application
-# --- containers, and this URL holds the administrator's password. Export it in the shell that runs
-# --- `python -m app.storage.backup_cli postgres ...` (the tool refuses to start if .env defines it):
+# --- Backups: do NOT set BACKUP_DATABASE_URL, BACKUP_ENCRYPTION_KEY or any RCLONE_* / AWS_* credential in this file. Compose
+# --- hands every setting of .env to the application containers, and these hold the administrator's password, the key of the
+# --- archives and the off-host credentials. Set them in the shell (or the root-only file) of the scheduler that runs
+# --- `python -m app.storage.backup_cli ...` (the tool refuses to start if .env defines them; see section 6e and ADR 0022):
 # ---   export BACKUP_DATABASE_URL='postgresql://app:<POSTGRES_PASSWORD, url-encoded>@postgres:5432/app'
+# ---   BACKUP_ENCRYPTION_KEY_FILE=/etc/doc-backup/backup.key      # a path is harmless here; the key itself never is
+# ---   BACKUP_RETENTION_COUNT=14   BACKUP_RETENTION_DAYS=35      # not secrets: they may live here, or with the scheduler
+# ---   BACKUP_OFFSITE_REMOTE=pilot-s3:document-platform/archives  # an rclone remote name; its credentials are never here
 ```
 
 ## 6c. Personal data export and erasure (ADR 0020)
@@ -221,7 +225,7 @@ Admin only (`privacy.manage`). Both calls are `POST` with the subject in the bod
 3. **Erase** with the same body without `text`. It answers `409 erasure_blocked` while a job of the user is queued or running or an alert
    to the recipient is being sent: try again later. Run it when no alert dispatch is running.
 4. **Read the receipt.** It lists the counts and what stays on purpose: `review_events` (immutable audit trail, shown with the alias, not
-   deleted), `backups`, `logs` and `model_provider`. Whether keeping the audit trail is lawful for your case is for your data protection
+   deleted), `backups` (they expire by `BACKUP_RETENTION_*`, section 6e), `logs` and `model_provider`. Whether keeping the audit trail is lawful for your case is for your data protection
    officer to confirm. Also delete the person's account at the identity provider, or they can sign in again.
 5. **A name inside a document** is not matched to a person by the system. Export the candidates, decide, and remove the document
    (`DELETE /v1/documents/{id}`: pages, chunks, records and deadlines go; the deadline text becomes `[rimosso]`).
@@ -236,8 +240,94 @@ tokens. Usage is in the table `model_usage` (`tenant_id`, `period` such as `2026
 administrator. A tenant that has used its allowance gets it back on the first day of the next month; to give it more now, raise its
 override and restart.
 
+## 6e. Scheduled, encrypted, retention-managed backups (ADR 0022)
+
+What it gives: one command, run by **the host's scheduler**, that takes a backup, proves it can be read back, copies it off the host and
+deletes archives that expired. Procedures and every variable: `README.md`, "Encrypted, scheduled backups". This section is the setup.
+
+**1. Make the key, and keep it in two places.**
+`python -c "import secrets; print(secrets.token_urlsafe(48))"` (at least 32 bytes; it must differ from `ERASURE_KEY`).
+- *On the host*, in a file only the backup account can read (`/etc/doc-backup/backup.key`, mode `0600`, owned by that account; on Windows a
+  folder whose ACL grants only that account), named by `BACKUP_ENCRYPTION_KEY_FILE`. Not in the repository (`*.key` is git-ignored as a
+  net, not as a place), not in `.env`, not in a container.
+- **Offline, too: put a copy in a password manager or a safe, apart from the host and from the archives.** The key is the only way to
+  read a backup. If the host is lost with the key on it and no other copy exists, every archive, also the ones copied off the host, is
+  unreadable for good, and nothing in the tool can recover it. Test that copy once: restore a rehearsal (below) with the key
+  retyped from it, not read from the file.
+- Rotating the key is not built (follow-up of ADR 0022): a new key encrypts new archives, and an old archive needs the key it was made
+  with until it expires (a wrong key is refused with the key id of the archive, so you can tell which one is needed).
+
+**2. Give the scheduler its settings, outside `.env`.** A root-only file `/etc/doc-backup/backup.env` (Linux) or the environment of the
+scheduled task (Windows), mode `0600`:
+
+```ini
+BACKUP_DATABASE_URL=postgresql://app:<POSTGRES_PASSWORD, url-encoded>@postgres:5432/app
+BACKUP_ENCRYPTION_KEY_FILE=/etc/doc-backup/backup.key
+BACKUP_RETENTION_COUNT=14
+BACKUP_RETENTION_DAYS=35
+# optional off-host copy (needs rclone installed; the remote is made once with `rclone config`, as the same account):
+BACKUP_OFFSITE_REMOTE=pilot-s3:document-platform/archives
+RCLONE_CONFIG=/etc/doc-backup/rclone.conf
+```
+
+The shell's variables win over `.env`, so the project's own `.env` never needs them.
+
+**3. Linux: cron or a systemd timer.** A wrapper `/usr/local/sbin/doc-backup` (`chmod 700`), run by an account that may run `docker`:
+
+```sh
+#!/bin/sh
+set -eu
+set -a; . /etc/doc-backup/backup.env; set +a
+cd /opt/document-platform                       # the checkout, with its virtual environment's python first on PATH
+exec python -m app.storage.backup_cli postgres run --output-dir /var/backups/document-platform \
+     --docker-service postgres --compose-file docker-compose.yml
+```
+
+Cron (`/etc/cron.d/doc-backup`): `30 2 * * * backup /usr/local/sbin/doc-backup >> /var/log/doc-backup.log 2>&1`. Or a timer:
+
+```ini
+# /etc/systemd/system/doc-backup.service
+[Service]
+Type=oneshot
+User=backup
+ExecStart=/usr/local/sbin/doc-backup
+# /etc/systemd/system/doc-backup.timer
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+`systemctl enable --now doc-backup.timer`; a failed run is a failed unit (`systemctl --failed`, or `OnFailure=` to your alert).
+
+**4. Windows: Task Scheduler.** A wrapper `C:\ProgramData\doc-backup\run-backup.cmd` that sets the variables of step 2 (`set NAME=value`, the key
+as `BACKUP_ENCRYPTION_KEY_FILE=C:\ProgramData\doc-backup\backup.key`) and runs the same command from the checkout with its
+`venv\Scripts\python.exe`. The wrapper holds the administrator's password, so lock the folder first:
+`icacls C:\ProgramData\doc-backup /inheritance:r /grant:r "<backup account>:(OI)(CI)F"`. Then, as an account that can run `docker`:
+`schtasks /Create /TN "DocPlatform backup" /TR "C:\ProgramData\doc-backup\run-backup.cmd" /SC DAILY /ST 02:30 /RU <account> /RP *`.
+`schtasks /Query /TN "DocPlatform backup" /V /FO LIST` shows the last result (non-zero is a failure).
+
+**5. Know when it stopped.** `run` exits 0 only if every step passed, and writes `<output-dir>/.last-success-postgres` then. Alarm when
+that file is older than the schedule plus a margin: `find /var/backups/document-platform -name .last-success-postgres -mmin -1560 |
+grep -q . || echo "backup is late"` (Linux, 26 hours), or `(Get-Item D:\backups\.last-success-postgres).LastWriteTime` (Windows). A run
+that died leaves `.backup-run.lock`: the next run refuses and names it; remove it only when no run is active.
+
+**6. The off-host copy.** `rclone` copies only encrypted archives and never deletes on the remote. So: give its credential write
+access only (an S3 policy with `PutObject` and `ListBucket`, no `DeleteObject`), and expire the copies with the bucket's own lifecycle
+rule (for example 35 days, at least `BACKUP_RETENTION_DAYS`); object lock or versioning protects them from a stolen credential too.
+
+**7. Rehearse, then rehearse again after any change.** Copy the newest archive to another machine, set the key from the offline copy and
+`python -m app.storage.backup_cli postgres restore <archive> --target-database restore_test --create-target`. It must end with the
+row-level-security check passing (README, "Backup and restore"). A backup that was never restored is a hope.
+
+Not supported on purpose: a scheduler container in the compose stack (the image has no PostgreSQL client; a container able to run the
+backup would need the Docker socket or the administrator's password).
+
 ## 7. Open points of this change
 
+- `.env.example` of ADR 0022: the backup block of 6b (comments only, no secret) was not added: my permissions deny reading and editing that
+  file. Paste it.
 - `.env.example` of ADR 0021: the `MODEL_QUOTA_*` block of 6b was pasted by the user (I cannot read that file and did not check it).
 - `.env.example` was not updated: my permissions deny reading and editing it. Paste the block of section 3 into it.
 - Not run: any provider other than Keycloak; a redirect URL on a real host name over TLS; alert delivery with a real SMTP or
@@ -254,14 +344,18 @@ override and restart.
 2. **Personal data and the model provider: export and erasure built (ADR 0020), policy open.** Export and erasure of a user or an alert
    recipient exist (section 6c; offline tests, SQLite proven, PostgreSQL proven only by statement tests unless the live contract suite
    was run). **Still open:** a data-processing agreement with the model provider and a decision on where the data may go (document text
-   leaves for Google's model API; the on-prem model is Phase 3); a retention rule and schedule (backups keep erased data until they
-   expire); the data protection officer's confirmation that keeping `review_events` is lawful; erasure of a name found in free text
+   leaves for Google's model API; the on-prem model is Phase 3); the number you set in `BACKUP_RETENTION_*` (backups keep erased data until they
+   expire: state that period to your data protection officer); the data protection officer's confirmation that keeping `review_events` is lawful; erasure of a name found in free text
    (reported, never matched); existing logs (a dry-run alert logs addresses); a tenant offboarding; the identity provider's own account.
-3. **Backups: built and rehearsed, not scheduled (ADR 0019).** `python -m app.storage.backup_cli` backs up and restores both stores;
-   the PostgreSQL round trip (back up, drop the database, restore, same rows for two tenants, row-level security and the append-only
-   trigger intact) passed against `pgvector/pgvector:pg16`. **Still open:** a schedule (cron or the host's task scheduler), copies off
-   the host, encryption of the archives (left to the disk), retention, a rehearsal on the pilot's own data volume, and the vector
-   store of a SQLite install being copied only while the application is stopped.
+3. **Backups: encrypted, scheduled, pruned, copied off the host: built (ADR 0019, ADR 0022); the setup is yours (section 6e).**
+   `python -m app.storage.backup_cli` backs up and restores both stores; the PostgreSQL round trip (back up, drop the database, restore,
+   same rows for two tenants, row-level security and the append-only triggers intact) passed against `pgvector/pgvector:pg16`, also with
+   encrypted archives and with a tampered one refused. `run` is the scheduler entry point (backup, verify, off-host copy, retention,
+   success marker). **Still open:** a rehearsal on the pilot's own data volume and host scheduler; the copy off the host was run only
+   against a fake `rclone` (no real remote, and rclone's `lsjson` on a single file was not seen working); key rotation and re-encryption
+   of old archives; the key must be kept offline by you (lose it and no backup can be read); remote expiry depends on the bucket's
+   lifecycle rule being set; the run lock is not self-healing after a crash; the vector store of a SQLite install is copied only while
+   the application is stopped; no alert if the marker goes stale (you wire that, step 5).
 4. **Session ends when the access token does.** No refresh: with a 5 to 15 minute token lifetime users are sent back to the sign-in
    page in the middle of work (whether an unsaved review survives the second sign-in was not tested). Raise the lifetime for the pilot or add refresh handling.
 5. **Rate limiting: per address and per person, built; quotas open (ADR 0019).** The API answers 429 over 600 requests a minute from

@@ -31,3 +31,6 @@ deploy/proxy/certs/
 
 # Backup archives (python -m app.storage.backup_cli): they hold personal data
 backups/
+
+# A backup encryption key file (BACKUP_ENCRYPTION_KEY_FILE, ADR 0022) belongs outside the repository; this is the net under it
+*.key

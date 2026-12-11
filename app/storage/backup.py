@@ -6,8 +6,11 @@ An archive is a `.tar.gz` that holds `manifest.json` and the files it lists, not
     {"format": 1, "kind": "sqlite" | "postgres", "created_at": "<UTC ISO>", "files": {"<name>": {"sha256", "size"}}, ...}
 
 The manifest carries no tenant id, no count, no URL and no password. Nothing that is a secret (`.env`, the generated
-Keycloak folder) is ever read. Archives hold personal data in clear text: they are written for their owner only
-(`0600` in a `0700` folder; no effect on Windows) and encrypting them is left to the disk or volume.
+Keycloak folder) is ever read. Archives hold personal data: they are written for their owner only (`0600` in a `0700` folder; no
+effect on Windows) and, when a backup encryption key is configured (ADR 0022), sealed in the container of `backup_crypto.py`
+(authenticated AES-256-GCM, `<kind>-<stamp>.tar.gz.enc`) around exactly this `.tar.gz`. With a key, a plain archive is refused
+unless it is allowed explicitly; without a key, an encrypted one is a configuration error. Nothing of an encrypted archive is
+parsed before every chunk of it authenticated, so a tampered one is refused before the target is touched.
 
 Backup never changes its sources: the database is copied with SQLite's online backup API from a read-only connection (a
 consistent snapshot, also while the API writes), and Chroma's folder is read in place and checked afterwards: if any file
@@ -36,6 +39,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from app.config import ROOT_DIR, get_database_url, get_db_path, is_chroma_server_set
+from app.storage import backup_crypto
 from app.storage.clock import Clock, format_timestamp, system_clock
 from app.storage.errors import StorageError
 
@@ -64,6 +68,7 @@ class ArchiveInfo:
     created_at: str
     files: int
     size: int                       # bytes of the archive file
+    encrypted: bool = False         # sealed in the container of `backup_crypto.py` (ADR 0022)
 
 
 @dataclass(frozen=True)
@@ -100,8 +105,17 @@ def default_chroma_dir() -> Path:
     return ROOT_DIR / "chroma_data"
 
 
-def default_archive_name(kind: str, moment: datetime) -> str:
-    return f"{kind}-{moment.strftime('%Y%m%dT%H%M%SZ')}.tar.gz"
+def default_archive_name(kind: str, moment: datetime, encrypted: bool = False) -> str:
+    return f"{kind}-{moment.strftime('%Y%m%dT%H%M%SZ')}.tar.gz" + (".enc" if encrypted else "")
+
+
+@contextlib.contextmanager
+def _crypto_errors() -> Iterator[None]:
+    """The container's errors are the tool's: a refusal (exit 1), with the message of the container."""
+    try:
+        yield
+    except backup_crypto.BackupCryptoError as exc:
+        raise BackupError(str(exc)) from None
 
 
 # ----------------------------------------------------------------------------- the archive
@@ -143,9 +157,10 @@ def prepare_destination(destination: Path) -> None:
 
 
 def write_archive(destination: Path, kind: str, sources: Mapping[str, Path], details: Mapping[str, Any],
-                  clock: Clock = system_clock) -> ArchiveInfo:
+                  clock: Clock = system_clock, *, key: Optional[bytes] = None) -> ArchiveInfo:
     """Pack `sources` (member name -> file) with their checksums. Each file is hashed while it is written, and one that
-    changes meanwhile refuses the backup. The archive appears under its name only when it is complete."""
+    changes meanwhile refuses the backup. The archive appears under its name only when it is complete. With a `key` the
+    archive is streamed into the encrypting container: the plaintext archive never touches the disk."""
     prepare_destination(destination)
     for name in sources:
         safe_member_name(name, kind)
@@ -154,8 +169,9 @@ def write_archive(destination: Path, kind: str, sources: Mapping[str, Path], det
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     listed: Dict[str, Dict[str, Any]] = {}
     try:
-        with os.fdopen(os.open(partial, flags, 0o600), "wb") as raw:
-            with tarfile.open(fileobj=raw, mode="w:gz", compresslevel=1) as tar:
+        with os.fdopen(os.open(partial, flags, 0o600), "wb") as raw, _crypto_errors():
+            sealed = backup_crypto.EncryptingWriter(raw, key) if key is not None else None
+            with tarfile.open(fileobj=sealed if sealed is not None else raw, mode="w:gz", compresslevel=1) as tar:
                 for name in sorted(sources):
                     path = sources[name]
                     before = _fingerprint(path)
@@ -172,12 +188,14 @@ def write_archive(destination: Path, kind: str, sources: Mapping[str, Path], det
                 entry = tarfile.TarInfo(MANIFEST)
                 entry.size, entry.mode = len(data), 0o600
                 tar.addfile(entry, io.BytesIO(data))
+            if sealed is not None:
+                sealed.finish()
         os.replace(partial, destination)
     except BaseException:
         with contextlib.suppress(OSError):
             partial.unlink()
         raise
-    return ArchiveInfo(destination, kind, created_at, len(listed), destination.stat().st_size)
+    return ArchiveInfo(destination, kind, created_at, len(listed), destination.stat().st_size, key is not None)
 
 
 def _read_manifest(tar: tarfile.TarFile, expected_kind: Optional[str]) -> Dict[str, Any]:
@@ -207,18 +225,35 @@ def _read_manifest(tar: tarfile.TarFile, expected_kind: Optional[str]) -> Dict[s
 
 
 @contextlib.contextmanager
-def extracted_archive(archive: Path, expected_kind: Optional[str] = None,
-                      work_dir: Optional[Path] = None) -> Iterator[VerifiedArchive]:
+def extracted_archive(archive: Path, expected_kind: Optional[str] = None, work_dir: Optional[Path] = None, *,
+                      key: Optional[bytes] = None, allow_unencrypted: bool = False) -> Iterator[VerifiedArchive]:
     """Check `archive` completely and unpack it into a scratch folder that is removed afterwards. Raises `BackupError` for
     anything that is not exactly what `write_archive` writes: unsafe or unlisted or missing members, links, devices, a wrong
-    checksum or size, another format version or kind."""
+    checksum or size, another format version or kind.
+
+    An encrypted archive (recognised by its magic bytes) is first authenticated chunk by chunk into a scratch file; without a
+    `key` that is a configuration error, with the wrong key or a damaged file a refusal, and nothing is parsed before it has
+    succeeded. While a `key` is configured a plain archive is refused unless `allow_unencrypted` (checksums catch damage, but a
+    plain archive cannot be authenticated)."""
     if not archive.is_file():
         raise BackupConfigError(f"backup archive not found: {archive}")
-    try:
-        tar = tarfile.open(archive, "r:gz")
-    except (tarfile.TarError, OSError, EOFError):
-        raise BackupError("not a backup archive: it cannot be read as a .tar.gz") from None
     with contextlib.ExitStack() as stack:
+        readable = archive
+        if backup_crypto.is_encrypted(archive):
+            if key is None:
+                raise BackupConfigError("this backup is encrypted: set BACKUP_ENCRYPTION_KEY (or BACKUP_ENCRYPTION_KEY_FILE) to "
+                                        "the key it was made with")
+            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".decrypt-", dir=work_dir)))
+            readable = scratch / "archive.tar.gz"
+            with _crypto_errors():
+                backup_crypto.decrypt_file(archive, readable, key)
+        elif key is not None and not allow_unencrypted:
+            raise BackupError("this archive is not encrypted, but a backup encryption key is configured, and a plain archive cannot "
+                              "be authenticated: restore it only if you trust where it came from, with --allow-unencrypted")
+        try:
+            tar = tarfile.open(readable, "r:gz")
+        except (tarfile.TarError, OSError, EOFError):
+            raise BackupError("not a backup archive: it cannot be read as a .tar.gz") from None
         stack.enter_context(tar)
         try:
             manifest = _read_manifest(tar, expected_kind)
@@ -259,10 +294,12 @@ def extracted_archive(archive: Path, expected_kind: Optional[str] = None,
         yield VerifiedArchive(manifest, root)
 
 
-def verify_archive(archive: Path, expected_kind: Optional[str] = None) -> ArchiveInfo:
-    """Read every member and compare it with the manifest. Changes nothing."""
-    with extracted_archive(archive, expected_kind) as ok:
-        return ArchiveInfo(archive, ok.kind, str(ok.manifest.get("created_at", "")), len(ok.names), archive.stat().st_size)
+def verify_archive(archive: Path, expected_kind: Optional[str] = None, *, key: Optional[bytes] = None,
+                   allow_unencrypted: bool = False) -> ArchiveInfo:
+    """Read every member and compare it with the manifest (an encrypted archive is authenticated first). Changes nothing."""
+    with extracted_archive(archive, expected_kind, key=key, allow_unencrypted=allow_unencrypted) as ok:
+        return ArchiveInfo(archive, ok.kind, str(ok.manifest.get("created_at", "")), len(ok.names), archive.stat().st_size,
+                           backup_crypto.is_encrypted(archive))
 
 
 # ----------------------------------------------------------------------------- SQLite and Chroma: backup
@@ -328,8 +365,9 @@ def _snapshot(files: Mapping[str, Path]) -> Dict[str, Tuple[int, int]]:
 
 
 def backup_sqlite(destination: Path, *, source: Path, chroma_dir: Optional[Path],
-                  clock: Clock = system_clock) -> ArchiveInfo:
-    """Archive the SQLite file `source` and, when named, Chroma's folder, into `destination` (a new file)."""
+                  clock: Clock = system_clock, key: Optional[bytes] = None) -> ArchiveInfo:
+    """Archive the SQLite file `source` and, when named, Chroma's folder, into `destination` (a new file), encrypted when a
+    `key` is given."""
     if not source.is_file():
         raise BackupConfigError(f"database file not found: {source}")
     prepare_destination(destination)
@@ -342,12 +380,13 @@ def backup_sqlite(destination: Path, *, source: Path, chroma_dir: Optional[Path]
             sources.update({CHROMA_PREFIX + name: path for name, path in vectors.items()})
         before = _snapshot(vectors)
         _copy_database(source, copy)
-        info = write_archive(destination, "sqlite", sources, {"chroma": chroma_dir is not None}, clock)
+        info = write_archive(destination, "sqlite", sources, {"chroma": chroma_dir is not None}, clock, key=key)
         if chroma_dir is not None and (_walk_files(chroma_dir).keys() != vectors.keys() or _snapshot(vectors) != before):
             destination.unlink()
             raise BackupError("the vector store changed while it was copied: stop the application and the worker and run "
                               "the backup again")
-    logger.info("backup_written kind=sqlite archive=%s files=%s bytes=%s", destination.name, info.files, info.size)
+    logger.info("backup_written kind=sqlite archive=%s files=%s bytes=%s encrypted=%s", destination.name, info.files, info.size,
+                info.encrypted)
     return info
 
 
@@ -378,9 +417,10 @@ def _check_database(path: Path) -> int:
 
 
 def restore_sqlite(archive: Path, *, target: Path, chroma_dir: Optional[Path], skip_chroma: bool = False,
-                   force: bool = False, work_dir: Optional[Path] = None, clock: Clock = system_clock) -> RestoreInfo:
+                   force: bool = False, work_dir: Optional[Path] = None, clock: Clock = system_clock,
+                   key: Optional[bytes] = None, allow_unencrypted: bool = False) -> RestoreInfo:
     """Put the database (and, unless `skip_chroma`, the vector store) of `archive` in place of `target` / `chroma_dir`."""
-    with extracted_archive(archive, "sqlite", work_dir) as ok:
+    with extracted_archive(archive, "sqlite", work_dir, key=key, allow_unencrypted=allow_unencrypted) as ok:
         has_chroma = bool(ok.manifest.get("chroma"))
         if has_chroma and chroma_dir is None and not skip_chroma:
             raise BackupError("the archive holds a vector store: name the folder to restore it to (--chroma-dir) or pass "

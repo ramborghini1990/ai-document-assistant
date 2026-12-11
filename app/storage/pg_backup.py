@@ -247,8 +247,9 @@ def verify_row_security(tools: PgTools, database: str) -> List[str]:
 
 
 # ----------------------------------------------------------------------------- backup
-def backup_postgres(destination: Path, tools: PgTools, clock: Clock = system_clock) -> ArchiveInfo:
-    """Dump the whole database of the administrator's URL into a new archive."""
+def backup_postgres(destination: Path, tools: PgTools, clock: Clock = system_clock, *,
+                    key: Optional[bytes] = None) -> ArchiveInfo:
+    """Dump the whole database of the administrator's URL into a new archive, encrypted when a `key` is given (ADR 0022)."""
     require_administrator(tools)
     major = server_major(tools)
     backup.prepare_destination(destination)
@@ -260,20 +261,20 @@ def backup_postgres(destination: Path, tools: PgTools, clock: Clock = system_clo
             if written.read(len(DUMP_MAGIC)) != DUMP_MAGIC:
                 raise BackupError("pg_dump wrote something that is not a pg_dump custom-format archive: nothing was saved")
         info = backup.write_archive(destination, "postgres", {DUMP_MEMBER: dump},
-                                    {"server_major": major, "dump_format": "custom"}, clock)
-    logger.info("backup_written kind=postgres archive=%s bytes=%s", destination.name, info.size)
+                                    {"server_major": major, "dump_format": "custom"}, clock, key=key)
+    logger.info("backup_written kind=postgres archive=%s bytes=%s encrypted=%s", destination.name, info.size, info.encrypted)
     return info
 
 
 # ----------------------------------------------------------------------------- restore
 def restore_postgres(archive: Path, tools: PgTools, *, target_database: Optional[str], create_target: bool, replace: bool,
-                     work_dir: Optional[Path] = None) -> None:
+                     work_dir: Optional[Path] = None, key: Optional[bytes] = None, allow_unencrypted: bool = False) -> None:
     """Restore `archive` into `target_database` (default: the database of the URL). The application, the API and the workers
     must be stopped. Raises `BackupError` before anything is written for every refusal, and after the restore when row-level
     security is not intact."""
     database = tools.account.database if target_database is None else target_database
     quote_identifier(database)
-    with backup.extracted_archive(archive, "postgres", work_dir) as ok:
+    with backup.extracted_archive(archive, "postgres", work_dir, key=key, allow_unencrypted=allow_unencrypted) as ok:
         require_administrator(tools)
         dumped_on, here = int(ok.manifest.get("server_major", 0)), server_major(tools)
         if dumped_on > here:
